@@ -9,12 +9,15 @@ import datetime
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
+import time
 import zipfile
 from pathlib import Path
 
 import pytest
+from banc_reporting import BADGES, PROBLEMS, STATUSES, atomic_write, counts_for, exit_detail, status
 
 
 # ─── In-container shim : si on tourne dans le container `trying` (`/.dockerenv`
@@ -134,45 +137,88 @@ def pytest_configure(config):
 # -----------------------------------------------------------------------------
 # Mermaid diagram auto-generator
 # -----------------------------------------------------------------------------
-# Collect (nodeid, outcome, markers) per test as it runs.
+# Keep the same result categories as pytest's terminal (including phase errors).
 _MERMAID_RESULTS: list[dict] = []
+_DESELECTED = 0
+_STARTED_AT = ""
+_STARTED_CLOCK = 0.0
+_SELECTED = None
+_PROGRESS_PATH = None
 
-@pytest.hookimpl(hookwrapper=True)
+
+def _publish_progress(*, tests_done=False):
+    if _PROGRESS_PATH is None:
+        return
+    fields = ("nodeid", "outcome", "phase", "err_short")
+    data = {"selected": _SELECTED, "tests_done": tests_done,
+            "tests": [{k: r[k] for k in fields} for r in _MERMAID_RESULTS]}
+    try:
+        atomic_write(_PROGRESS_PATH, json.dumps(data, ensure_ascii=False))
+    except OSError:
+        pass  # Un incident de suivi ne doit pas changer le code de pytest.
+
+
+def pytest_sessionstart(session):
+    global _DESELECTED, _STARTED_AT, _STARTED_CLOCK, _SELECTED, _PROGRESS_PATH
+    _MERMAID_RESULTS.clear()
+    _DESELECTED = 0
+    _STARTED_AT = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    _STARTED_CLOCK = time.monotonic()
+    _SELECTED = None
+    path = os.environ.get("CALYPSO_PYTEST_PROGRESS")
+    _PROGRESS_PATH = (Path(path) if path and not session.config.option.collectonly
+                      and os.environ.get("CALYPSO_NO_REPORT") != "1" else None)
+    _publish_progress()
+
+
+def pytest_collection_finish(session):
+    global _SELECTED
+    _SELECTED = len(session.items)
+    _publish_progress()
+
+
+def pytest_deselected(items):
+    global _DESELECTED
+    _DESELECTED += len(items)
+
+
+def _record_result(rep, outcome, name, markers):
+    if outcome not in (*STATUSES, "error"):
+        return
+    detail = getattr(rep, "longreprtext", "")
+    if hasattr(rep, "wasxfail"):
+        reason = rep.wasxfail
+    elif isinstance(rep.longrepr, tuple):
+        reason = rep.longrepr[2].removeprefix("Skipped: ")
+    else:
+        crash = getattr(rep.longrepr, "reprcrash", None)
+        errors = [ln.removeprefix("E ").strip() for ln in detail.splitlines() if ln.startswith("E ")]
+        reason = crash.message if crash else (errors[-1] if errors else detail)
+    _MERMAID_RESULTS.append({
+        "nodeid": rep.nodeid,
+        "name": name,
+        "outcome": outcome,
+        "phase": rep.when,
+        "markers": markers,
+        "duration_s": getattr(rep, "duration", 0.0),
+        "wasxfail": hasattr(rep, "wasxfail"),
+        "err_short": reason.strip().split("\n", 1)[0][:240],
+        "err_long": detail[:4096],
+    })
+    _publish_progress()
+
+
+@pytest.hookimpl(tryfirst=True, hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     out = yield
     rep = out.get_result()
-    if rep.when != "call":
-        if not (rep.when == "setup" and rep.outcome == "skipped"):
-            return
-    # Extract short error message if test failed/skipped — for annex section.
-    err_short = ""
-    err_long  = ""
-    if rep.outcome in ("failed", "skipped") or hasattr(rep, "wasxfail"):
-        try:
-            lr = getattr(rep, "longreprtext", "") or str(getattr(rep, "longrepr", "") or "")
-            # Garder la 1ère ligne non-vide significative (souvent AssertionError msg)
-            for line in lr.splitlines():
-                s = line.strip()
-                if s and not s.startswith(("def ", "_ ", "@", ">")):
-                    err_short = s[:200]
-                    break
-            if not err_short and lr:
-                err_short = lr.strip().splitlines()[0][:200]
-            # Stack trace complet (cap à 4 KB pour ne pas exploser le report
-            # quand un test plante violemment avec un long traceback)
-            err_long = lr[:4096]
-        except Exception:
-            pass
-    _MERMAID_RESULTS.append({
-        "nodeid": item.nodeid,
-        "name": item.name,
-        "outcome": rep.outcome,
-        "markers": sorted({m.name for m in item.iter_markers()}),
-        "duration_s": getattr(rep, "duration", 0.0),
-        "wasxfail": hasattr(rep, "wasxfail"),
-        "err_short": err_short,
-        "err_long":  err_long,
-    })
+    outcome, _, _ = item.config.hook.pytest_report_teststatus(report=rep, config=item.config)
+    _record_result(rep, outcome, item.name, sorted({m.name for m in item.iter_markers()}))
+
+
+def pytest_collectreport(report):
+    if report.failed or report.skipped:
+        _record_result(report, "error" if report.failed else "skipped", report.nodeid, [])
 
 
 _MERMAID_RESERVED = {"default", "end", "subgraph", "graph", "flowchart",
@@ -297,7 +343,7 @@ def _classify(markers: list[str]) -> tuple[str, str]:
 
 
 # Pipeline order : ordre logique du flux GSM Calypso. Utilisé pour
-# détecter automatiquement où la chaîne se rompt (1ère étape avec 0 pass).
+# repérer la première étape sans réussite parmi les verdicts à examiner.
 _PIPELINE_ORDER = [
     "Infra",            # processus container alive
     "GDB-introspect",   # GDB stub :1234 — surface d'introspection ARM
@@ -322,13 +368,20 @@ _PIPELINE_ORDER = [
 ]
 
 def _layer_status(tests: list[dict]) -> tuple[str, int, int]:
-    """(status, passed, total) où status ∈ {'pass','partial','fail','empty'}"""
-    if not tests: return ("empty", 0, 0)
-    p = sum(1 for t in tests if t["outcome"] == "passed")
-    n = len(tests)
-    if p == n: return ("pass", p, n)
-    if p == 0: return ("fail", p, n)
-    return ("partial", p, n)
+    """Réussites / verdicts à examiner, sans compter les skips et XFAIL."""
+    if not tests:
+        return "empty", 0, 0
+    p = sum(t["outcome"] == "passed" for t in tests)
+    n = p + sum(t["outcome"] in PROBLEMS for t in tests)
+    if not n:
+        return "skip", 0, 0
+    return ("pass" if p == n else "partial" if p else "fail"), p, n
+
+
+_OUTCOME_ICON = {"passed": "✅", "failed": "❌", "error": "❌",
+                 "skipped": "⏭️", "xfailed": "⚠️", "xpassed": "⚠️"}
+_OUTCOME_CLASS = {"passed": "pass", "failed": "fail", "error": "fail",
+                  "skipped": "skip", "xfailed": "xfail", "xpassed": "xfail"}
 
 
 def _build_mermaid() -> str:
@@ -367,7 +420,7 @@ def _build_mermaid() -> str:
     lines.append("    direction LR")
     prev = None
     broken = False
-    for layer in _PIPELINE_ORDER:
+    for layer in _PIPELINE_ORDER + [l for l in flat_layer if l not in _PIPELINE_ORDER]:
         tests = flat_layer.get(layer, [])
         status, p, n = _layer_status(tests)
         if status == "empty":
@@ -380,7 +433,7 @@ def _build_mermaid() -> str:
             lines.append(f"    {prev} --> {pid}")
         if status == "fail" and not broken:
             bid = "BREAK_" + _sanitize_node_id(layer)
-            lines.append(f'    {pid} -.->|🛑| {bid}["BREAK HERE<br/>{_label(layer)} 0% pass"]')
+            lines.append(f'    {pid} -.->|🛑| {bid}["À examiner<br/>{_label(layer)} 0/{n}"]')
             lines.append(f"    class {bid} brk;")
             broken = True
         prev = pid
@@ -410,11 +463,8 @@ def _build_mermaid() -> str:
                 tid = f"T_{counter:03d}_" + _sanitize_node_id(r["name"])
                 short = _label(r["name"][:38])
                 marker_short = _label(",".join(r["markers"][:1]))
-                label = f"{short}<br/>{marker_short}<br/>{r['duration_s']:.2f}s"
-                cls = ("xfail" if r["wasxfail"]
-                       else "pass" if r["outcome"] == "passed"
-                       else "fail" if r["outcome"] == "failed"
-                       else "skip")
+                label = f"{short}<br/>{marker_short}<br/>{r['outcome']} - {r['duration_s']:.2f}s"
+                cls = _OUTCOME_CLASS[r["outcome"]]
                 lines.append(f'    {lid} --> {tid}["{label}"]')
                 lines.append(f"    class {tid} {cls};")
     lines.append("  end")
@@ -483,39 +533,35 @@ execute:
 """
 
 _REPORT_SKELETON = """\
-# Calypso test report — {timestamp}
+# Banc Calypso — Résultats pytest
 
-> Auto-generated by `tests/conftest.py::pytest_sessionfinish`.
-> Pasteable directly in a GitHub issue/PR (Mermaid blocks render natively).
+{run_context}
 
-## Status global
+## Synthèse
 
 {global_status_block}
 
+## Échecs, erreurs et réussites inattendues
+
+{blockers_block}
+
 ## Variables d'environnement du run
 
-Toutes les variables Calypso/pipeline manipulées par `run.sh` (extraites du
-script + os.environ). `env` = passée explicitement au lancement ; `default` =
-valeur fallback de `run.sh`.
+Configuration et sources de données utiles à la reproduction.
 
 {env_block}
 
 ## Pipeline — où ça casse
 
-Le pipeline ci-dessous trace le flux logique GSM Calypso, étape par étape.
-Chaque étape est colorée selon le ratio de tests qui passent. **Si une étape
-est rouge (0% pass), c'est le premier blocker** — tout ce qui vient après
-ne peut pas être validé tant qu'elle n'est pas verte.
+Le diagramme indique les réussites sur les verdicts à examiner (réussites,
+échecs, erreurs et XPASS). Les étapes qui n'ont que des sauts ou des XFAIL
+sont grises. L'ordre des étapes est indicatif, pas un diagnostic de causalité.
 
 ```mermaid
 {pipeline_mermaid}
 ```
 
 {pipeline_commentary}
-
-## Blockers
-
-{blockers_block}
 
 ## Couches — ce qui marche, ce qui casse
 
@@ -530,7 +576,7 @@ elles dans le détail (voir le pipeline plus haut pour ça).
 
 {detail_per_category}
 
-## Skipped / xfailed
+## Tests sautés / échecs attendus
 
 {skipped_block}
 
@@ -619,10 +665,10 @@ if (!requireNamespace("ggplot2", quietly=TRUE) ||
 
 </details>
 
-## Résultats bruts pytest
+## Résultats pytest par phase
 
 <details>
-<summary>Cliquer pour déplier — sortie verbatim type <code>pytest -v</code></summary>
+<summary>Cliquer pour déplier — liste reconstituée à partir des événements pytest</summary>
 
 ```
 {raw_pytest_block}
@@ -630,13 +676,7 @@ if (!requireNamespace("ggplot2", quietly=TRUE) ||
 
 </details>
 
-## Plan IrDA debug channel (Phase 2)
-
-Statut auto-détecté depuis l'état du run.
-
 {irda_plan_status}
-
-Réf. `PLAN_CLAUDE_CODE_20260516_IRDA_DEBUG_CHANNEL.md`.
 
 ## Chapitre — Blockers détaillés
 
@@ -694,201 +734,66 @@ seulement — récupérer le tar.gz pour les contenus complets.
 ## Reproduction
 
 ```bash
-cd /home/nirvana/qemu-calypso/tests
-/tmp/calypso-venv/bin/pytest -v --tb=short
-# Filtrer par marker :
-/tmp/calypso-venv/bin/pytest -v -m inject_frames
-/tmp/calypso-venv/bin/pytest -v -m 'not inject_efficacy'
+{replay_cmd}
 ```
 
-Le diagramme et ce rapport sont régénérés à chaque run et écrits dans
-`{out_dir}/test_results.{{mmd,md}}` (override via `CALYPSO_TEST_OUT`).
-
----
-
-_Run finished at {timestamp_end}._
+Sources : [résultats structurés](results.json) · [diagramme complet]({diagram_path}).
 """
 
 
-def _gen_global_status_block(counts: dict) -> str:
-    """GitHub-flavored alert + summary table + métrique fonctionnelle honnête.
-
-    Trois métriques sont affichées :
-      - pct_brut : passed / total (inclut xfailed/skipped — minore le score)
-      - pct_fonctionnel : passed / (passed + failed) — exclut les "known broken"
-        et les "not applicable" pour donner le vrai taux des tests qui prétendent
-        valider quelque chose de fonctionnel
-      - pct_actionnable : (passed + failed) / total — proportion de tests qui ne
-        sont ni skipped ni xfailed (sinon, mémo-déclaratif vs bug actif)
-    """
-    total = sum(counts.values()) or 1
-    p = counts.get("passed", 0)
-    f = counts.get("failed", 0)
-    s = counts.get("skipped", 0)
-    x = counts.get("xfailed", 0)
-    pct_brut = 100 * p / total
-    actionable = p + f
-    pct_fct = 100 * p / actionable if actionable else 0.0
-    pct_act = 100 * actionable / total
-    if f == 0 and p > 0:
-        alert_kind = "TIP"
-        verdict = f"✅ **ALL PASS** — {p}/{total} ({pct_brut:.0f} %)"
-    elif p == 0:
-        alert_kind = "CAUTION"
-        verdict = f"🛑 **BLOCKED** — aucun test ne passe ({total} essais)"
-    elif f > 0:
-        alert_kind = "WARNING"
-        verdict = f"⚠️ **PARTIAL** — {f} échec(s), {p}/{total} passent"
-    else:
-        alert_kind = "NOTE"
-        verdict = f"❔ état indéterminé — {p}/{total}"
-    return (
-        f"> [!{alert_kind}]\n> {verdict}\n\n"
-        f"| métrique | valeur | interprétation |\n|---|---:|---|\n"
-        f"| pct brut       | {pct_brut:.0f} % | `passed / total` (inclut xfail+skip — minore) |\n"
-        f"| **pct fonctionnel** | **{pct_fct:.0f} %** | `passed / (passed+failed)` — vrai taux des tests qui prétendent valider |\n"
-        f"| pct actionnable | {pct_act:.0f} % | `(passed+failed) / total` — non-xfailed/non-skipped |\n\n"
-        f"| résultat | nombre |\n|---|---:|\n"
-        f"| ✅ passed | {p} |\n| ❌ failed | {f} |\n"
-        f"| ⏭️ skipped | {s} |\n| ⚠️ xfailed | {x} |\n| **total** | **{total}** |\n"
-    )
+def _gen_global_status_block(counts: dict, exit_code: int) -> str:
+    verdict = status(counts, exit_code)
+    alert = {"pass": "TIP", "partial": "NOTE", "skip": "NOTE", "empty": "NOTE",
+             "failure": "WARNING", "incomplete": "CAUTION", "xpass": "WARNING"}[verdict]
+    return (f"> [!{alert}]\n> **{BADGES[verdict]}** — pytest `{exit_code}` ({exit_detail(exit_code)}).\n\n"
+            "| Réussis | Échecs | Erreurs | Sautés | XFAIL | XPASS |\n"
+            "|---:|---:|---:|---:|---:|---:|\n"
+            + "| " + " | ".join(str(counts[k]) for k in STATUSES) + " |\n\n"
+            "Un saut ou un XFAIL ne valide pas un test. Un XPASS est une réussite inattendue. "
+            "Un test peut réussir puis produire une erreur de nettoyage : les verdicts par phase "
+            "ne sont pas des nombres de tests distincts.")
 
 
 def _gen_pipeline_commentary(flat_layer: dict) -> str:
-    """Texte interpretatif autour du pipeline mermaid.
-
-    Note importante : `_PIPELINE_ORDER` n'est pas une dépendance causale
-    stricte. Plusieurs layers peuvent avoir des dépendances "amont" qui
-    ne sont pas reflétées par leur position. Exemple connu :
-      `NDB` (couche d'injection mémoire via gdb-stub) est *amont* de
-      `ARM-feedback` même si NDB apparaît plus haut dans la liste —
-      ARM-feedback observe ce qui a été écrit par NDB, donc NDB partial
-      → ARM-feedback fail mécanique. Si on voit ce pattern, on l'annote.
-    """
-    parts = []
-    last_pass_layer = None
-    first_fail_layer = None
-    for layer in _PIPELINE_ORDER:
-        tests = flat_layer.get(layer, [])
-        status, p, n = _layer_status(tests)
-        if status == "empty":
-            continue
-        if status == "pass" and first_fail_layer is None:
-            last_pass_layer = layer
-        if status == "fail" and first_fail_layer is None:
-            first_fail_layer = (layer, p, n)
-
-    if first_fail_layer:
-        parts.append(
-            f"➡️ **Première rupture (linéaire) : `{first_fail_layer[0]}`** "
-            f"({first_fail_layer[1]}/{first_fail_layer[2]} tests passent)."
-        )
-        if last_pass_layer:
-            parts.append(
-                f"Les étapes jusqu'à `{last_pass_layer}` sont OK ; "
-                f"le bug à investiguer côté pipeline linéaire est dans la transition "
-                f"`{last_pass_layer}` → `{first_fail_layer[0]}`."
-            )
-        else:
-            parts.append(
-                f"Aucune étape ne passe avant — la chaîne est cassée dès "
-                f"l'entrée (`{first_fail_layer[0]}`)."
-            )
-    else:
-        if last_pass_layer:
-            parts.append(
-                f"✅ Pipeline complet jusqu'à `{last_pass_layer}` — pas de "
-                f"rupture détectée dans l'ordre logique."
-            )
-
-    # Dépendance non-linéaire connue : NDB → ARM-feedback → L1-ctrl
-    # Si NDB est partial/fail ET ARM-feedback fail, signaler que la
-    # vraie chaîne causale n'est pas le pipeline linéaire.
-    ndb = flat_layer.get("NDB", [])
-    arm_fb = flat_layer.get("ARM-feedback", [])
-    if ndb and arm_fb:
-        ndb_st, ndb_p, ndb_n = _layer_status(ndb)
-        arm_st, _, _ = _layer_status(arm_fb)
-        if ndb_st in ("partial", "fail") and arm_st == "fail":
-            parts.append(
-                "\n> [!IMPORTANT]\n"
-                "> ⚠️ **Chaîne causale sérielle non-linéaire détectée** :\n"
-                f"> `NDB` ({ndb_p}/{ndb_n}, {ndb_st}) → `ARM-feedback` (fail) → `L1-ctrl` (downstream).\n"
-                "> \n"
-                "> NDB est *amont* d'ARM-feedback malgré sa position plus haut dans le diagramme.\n"
-                "> ARM-feedback observe ce que NDB a écrit — si l'injection NDB échoue, ARM-feedback\n"
-                "> fail mécanique, et L1-ctrl en aval n'a rien à forward.\n"
-                "> \n"
-                "> **Ordre d'investigation recommandé** : commencer par les `test_inject_*` (NDB).\n"
-                "> Les durées 0.3-0.6s (fail rapide) suggèrent soit erreur immédiate d'injection,\n"
-                "> soit checkpoint post-write qui ne valide pas. Si tu fixes le path d'injection,\n"
-                "> tu débloques potentiellement toute la chaîne en aval.\n"
-            )
-
-    return "\n\n".join(parts)
+    order = _PIPELINE_ORDER + [l for l in flat_layer if l not in _PIPELINE_ORDER]
+    statuses = {layer: _layer_status(flat_layer.get(layer, []))[0] for layer in order}
+    problem = next((layer for layer, st in statuses.items() if st in ("partial", "fail")), None)
+    if problem:
+        return f"**Première étape à examiner dans l'ordre du diagramme : `{problem}`.**"
+    if "pass" in statuses.values():
+        return "Aucun échec, erreur ni XPASS dans les étapes représentées."
+    return "Aucune étape représentée n'a été validée par ce run."
 
 
-def _gen_blockers_block(results: list[dict], flat_layer: dict) -> str:
-    failed = [r for r in results if r["outcome"] == "failed" and not r["wasxfail"]]
+def _gen_blockers_block(results: list[dict]) -> str:
+    failed = [r for r in results if r["outcome"] in PROBLEMS]
     if not failed:
-        return "_Aucun test en échec._"
-    parts = [f"**{len(failed)} test(s) en échec** :\n"]
+        return "_Aucun échec, erreur ni XPASS signalé._"
+    parts = []
     # Order failed tests by pipeline layer (so the first one is the most "upstream")
     layer_order = {layer: i for i, layer in enumerate(_PIPELINE_ORDER)}
     def _key(r):
         cat, layer = _classify(r["markers"])
         return (layer_order.get(layer, 999), layer, r["nodeid"])
-    for i, r in enumerate(sorted(failed, key=_key), 1):
+    for r in sorted(failed, key=_key):
         cat, layer = _classify(r["markers"])
-        prefix = "🔴" if i == 1 else "🔻"
-        err = (r.get("err_short") or "").strip()
-        parts.append(
-            f"{prefix} **{i}. `{r['name']}`** — {cat} / {layer} — "
-            f"marker(s): {','.join(r['markers']) or '_aucun_'} — "
-            f"durée {r['duration_s']:.2f}s\n  - `{r['nodeid']}`"
-        )
+        err = r["err_short"]
+        parts.append(f"- **{r['outcome'].upper()} ({r['phase']})** `{r['nodeid']}` — {cat} / {layer}")
         if err:
             parts.append(f"  - ❗ `{err}`")
     return "\n".join(parts)
 
 
 def _gen_env_block() -> str:
-    """Liste **toutes** les variables d'environnement que `run.sh` manipule
-    (extrait du run.sh lui-même via parsing `X="${X:-default}"`). Pour chaque :
-    valeur courante (si dans os.environ) sinon valeur par défaut, et la source
-    (`env` = passée explicitement, `default` = fallback de run.sh).
-    """
-    import re as _re_env
-    PREFIXES = ("CALYPSO_", "BRIDGE_", "FW_", "IRDA_", "QEMU_")
-    run_sh = Path(__file__).resolve().parent.parent / "run.sh"
-    run_vars: dict = {}
-    if run_sh.exists():
-        # Pattern : NAME="${NAME:-default}"  (avec ou sans quotes finales)
-        pat = _re_env.compile(
-            r'^([A-Z][A-Z0-9_]*)=\"?\$\{\1:-([^}]*)\}\"?\s*$',
-            _re_env.MULTILINE)
-        for m in pat.finditer(run_sh.read_text()):
-            name, default = m.group(1), m.group(2)
-            if name.startswith(PREFIXES):
-                run_vars[name] = default
-    # Union : noms définis dans run.sh + noms dans environ commençant par PREFIXES
-    all_names = set(run_vars) | {k for k in os.environ if k.startswith(PREFIXES)}
-    if not all_names:
-        return "_Aucune variable Calypso/pipeline détectée._\n"
-    rows = []
-    for name in sorted(all_names):
+    names = ("CALYPSO_MODE", "CALYPSO_MODE_TAG", "CALYPSO_ACTIF", "CALYPSO_MOBILE_VTY",
+             "CALYPSO_DSP_LOG", "CALYPSO_QEMU_LOG", "CALYPSO_MOBILE_LOG", "CALYPSO_OSMOCON_LOG",
+             "CALYPSO_MON_SOCK", "CALYPSO_VSP", "QEMU_TREE")
+    rows = ["| Variable | Valeur |", "|---|---|"]
+    for name in names:
         if name in os.environ:
-            v = os.environ[name]
-            src = "env"
-        else:
-            v = run_vars.get(name, "(unset)")
-            src = "default"
-        if len(v) > 200:
-            v = v[:197] + "..."
-        v_md = v.replace("|", "\\|")
-        rows.append(f"| `{name}` | `{v_md}` | {src} |")
-    return ("| Variable | Valeur | Source |\n|---|---|---|\n"
-            + "\n".join(rows) + "\n")
+            value = os.environ[name].replace("|", "\\|").replace("\n", " ")
+            rows.append(f"| `{name}` | `{value}` |")
+    return "\n".join(rows) if len(rows) > 2 else "_Aucun réglage explicite._"
 
 
 def _gen_machine_report(md_full: str) -> str:
@@ -902,10 +807,10 @@ def _gen_machine_report(md_full: str) -> str:
     """
     SKIP_SECTIONS = (
         "Diagramme détaillé",
-        "Skipped / xfailed",
+        "Tests sautés / échecs attendus",
         "Catalogue des tests",
         "Cadence des logs",
-        "Résultats bruts pytest",
+        "Résultats pytest par phase",
         "Annexe — Bundle make_diag_bundle.sh",
         "Annexe — Détail complet de tous les tests",
         "Reproduction",
@@ -1040,28 +945,26 @@ def _gen_blockers_chapter(results: list[dict]) -> str:
     """Chapitre dédié : un sous-chapitre par test en échec avec assertion
     courte + audit Python dynamique + traceback complet en `<details>`.
     """
-    failed = [r for r in results if r["outcome"] == "failed" and not r["wasxfail"]]
+    failed = [r for r in results if r["outcome"] in PROBLEMS]
     if not failed:
-        return "_Aucun test en échec — pas de chapitre à générer._\n"
+        return "_Aucun diagnostic d'échec, d'erreur ni de XPASS à afficher._\n"
     layer_order = {layer: i for i, layer in enumerate(_PIPELINE_ORDER)}
     def _key(r):
         cat, layer = _classify(r["markers"])
         return (layer_order.get(layer, 999), layer, r["nodeid"])
-    parts = [f"_{len(failed)} test(s) en échec, triés par ordre pipeline (le premier"
-             f" est l'upstream le plus en amont). Chaque entrée inclut un audit"
-             f" dynamique des keywords du message d'assertion._\n"]
+    parts = [f"_{len(failed)} verdict(s) à examiner, triés dans l'ordre du diagramme._\n"]
     for i, r in enumerate(sorted(failed, key=_key), 1):
         cat, layer = _classify(r["markers"])
         err  = (r.get("err_short") or "").strip()
         long = (r.get("err_long")  or "").strip()
-        parts.append(f"### 🛑 {i}. `{r['name']}`\n")
+        parts.append(f"### {i}. {r['outcome'].upper()} ({r['phase']}) — `{r['name']}`\n")
         parts.append(f"- **Catégorie / couche** : {cat} / {layer}")
         parts.append(f"- **Marker(s)** : {','.join(r['markers']) or '_aucun_'}")
         parts.append(f"- **Durée** : {r['duration_s']:.2f}s")
         parts.append(f"- **Nodeid** : `{r['nodeid']}`")
         if err:
-            parts.append(f"- **Assertion** : `{err}`")
-        audit = _audit_blocker(r)
+            parts.append(f"- **Diagnostic** : `{err}`")
+        audit = _audit_blocker(r) if r["outcome"] != "xpassed" else ""
         if audit:
             parts.append("")
             parts.append(audit)
@@ -1090,20 +993,15 @@ def _gen_layers_commentary(tree: dict) -> str:
             continue
         tests = flat[layer]
         status, p, n = _layer_status(tests)
-        icon = {"pass":"✅","partial":"🟡","fail":"🛑","empty":"·"}.get(status,"·")
+        icon = {"pass":"✅","partial":"🟡","fail":"🛑","skip":"⚪"}.get(status,"·")
         out.append(f"### {icon} `{layer}` — {p}/{n}")
-        if status == "pass":
-            out.append("Tous les tests passent dans cette couche.")
-        else:
-            fails = [t["name"] for t in tests if t["outcome"] == "failed" and not t["wasxfail"]]
-            skips = [t["name"] for t in tests if t["outcome"] == "skipped"]
-            xfs   = [t["name"] for t in tests if t["wasxfail"]]
-            if fails:
-                out.append(f"❌ **Échecs :** " + ", ".join(f"`{n}`" for n in fails))
-            if skips:
-                out.append(f"⏭️ **Skipped :** " + ", ".join(f"`{n}`" for n in skips))
-            if xfs:
-                out.append(f"⚠️ **xfail :** " + ", ".join(f"`{n}`" for n in xfs))
+        if status == "skip":
+            out.append("Pas de validation : uniquement des sauts ou des échecs attendus.")
+        for outcome in ("failed", "error", "xpassed", "skipped", "xfailed"):
+            names = [t["name"] for t in tests if t["outcome"] == outcome]
+            if names:
+                out.append(f"- {_OUTCOME_ICON[outcome]} **{outcome} ({len(names)}) :** "
+                           + ", ".join(f"`{name}`" for name in names))
         out.append("")
     return "\n".join(out) if out else "_aucune couche détectée._"
 
@@ -1112,7 +1010,6 @@ def _gen_test_catalog(results: list[dict]) -> str:
     """Build a markdown catalogue : table per marker listing all tests + status."""
     if not results:
         return "_(no tests collected)_"
-    icons = {"passed": "✅", "failed": "❌", "skipped": "⏭️"}
     by_marker: dict[str, list[dict]] = {}
     for r in results:
         keys = r["markers"] or ["unmarked"]
@@ -1121,13 +1018,13 @@ def _gen_test_catalog(results: list[dict]) -> str:
     out = []
     for marker in sorted(by_marker):
         rs = by_marker[marker]
-        passed = sum(1 for r in rs if r["outcome"] == "passed")
-        out.append(f"### `{marker}` — {passed}/{len(rs)}\n")
+        _, passed, n = _layer_status(rs)
+        out.append(f"### `{marker}` — {passed}/{n}\n")
         out.append("| Status | Test | Durée | Fichier |")
         out.append("|---|---|---:|---|")
         for r in sorted(rs, key=lambda x: (x["outcome"], x["name"])):
-            icon = "⚠️" if r["wasxfail"] else icons.get(r["outcome"], "?")
-            status = "xfail" if r["wasxfail"] else r["outcome"]
+            status = r["outcome"]
+            icon = _OUTCOME_ICON[status]
             src = r["nodeid"].split("::")[0]
             out.append(f"| {icon} {status} | `{r['name']}` | {r['duration_s']:.2f}s | `{src}` |")
         out.append("")
@@ -1196,6 +1093,8 @@ def _gen_diag_bundle_annex() -> str:
     # (ex: /root/test_reports/test_reports/<bundle>.tar.gz), on l'embarque tel
     # quel au lieu de re-lancer make_diag_bundle.sh.
     _existing = _os.environ.get("CALYPSO_DIAG_BUNDLE", "").strip()
+    if not _existing and _os.environ.get("CALYPSO_SKIP_DIAG_BUNDLE") == "1":
+        return "_Bundle de diagnostic désactivé pour ce run._\n"
     try:
         if _existing and Path(_existing).exists():
             tarball = Path(_existing)
@@ -1306,20 +1205,18 @@ def _gen_full_annex(results: list[dict]) -> str:
         key = f"{cat} / {layer}"
         rows_by_cat.setdefault(key, []).append(r)
     out = []
-    icons = {"passed": "✅", "failed": "❌", "skipped": "⏭️"}
     for key in sorted(rows_by_cat):
         rs = rows_by_cat[key]
-        passed = sum(1 for r in rs if r["outcome"] == "passed")
-        out.append(f"### {key} — {passed}/{len(rs)}\n")
-        out.append("| | Test | Markers | Durée | Erreur / raison (si non-pass) |")
+        _, passed, n = _layer_status(rs)
+        out.append(f"### {key} — {passed}/{n}\n")
+        out.append("| Résultat | Test | Markers | Durée | Erreur / raison (si non-pass) |")
         out.append("|---|---|---|---:|---|")
         for r in sorted(rs, key=lambda x: (x["outcome"], x["name"])):
-            icon = "⚠️" if r["wasxfail"] else icons.get(r["outcome"], "?")
+            outcome = r["outcome"]
+            icon = _OUTCOME_ICON[outcome]
             mark = ",".join(r["markers"]) or "—"
             err = (r.get("err_short", "") or "").replace("|", "\\|").replace("\n", " ")
-            if not err and r["outcome"] == "passed" and not r["wasxfail"]:
-                err = ""
-            out.append(f"| {icon} | `{r['name']}` | {mark} | {r['duration_s']:.2f}s | {err} |")
+            out.append(f"| {icon} {outcome} ({r['phase']}) | `{r['name']}` | {mark} | {r['duration_s']:.2f}s | {err} |")
         out.append("")
     # Also append a flat list with full nodeids for completeness
     out.append("### Tous les nodeids (référence)")
@@ -1329,8 +1226,7 @@ def _gen_full_annex(results: list[dict]) -> str:
     out.append("")
     out.append("```")
     for r in sorted(results, key=lambda x: x["nodeid"]):
-        st = "XFAIL" if r["wasxfail"] else r["outcome"].upper()
-        out.append(f"{st:8} {r['nodeid']}")
+        out.append(f"{r['outcome'].upper():8} {r['nodeid']} ({r['phase']})")
     out.append("```")
     out.append("")
     out.append("</details>")
@@ -1422,49 +1318,23 @@ def _gen_irda_plan_status() -> str:
 
 
 def _gen_raw_pytest_block(results: list[dict]) -> str:
-    """Reproduit la sortie de `pytest -v` sous forme texte plein."""
+    """Liste reconstituée par phase (la console brute est gardée par le lanceur)."""
     if not results:
-        return "(no tests collected)"
-    lines = []
-    status_map = {"passed": "PASSED", "failed": "FAILED",
-                  "skipped": "SKIPPED"}
-    for r in results:
-        st = "XFAIL" if r["wasxfail"] else status_map.get(r["outcome"], r["outcome"].upper())
-        lines.append(f"{st:8} {r['nodeid']} ({r['duration_s']:.3f}s)")
-    # Final summary line (à la pytest)
-    counts = {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
-    for r in results:
-        if r["wasxfail"]:
-            counts["xfailed"] += 1
-        else:
-            counts[r["outcome"]] = counts.get(r["outcome"], 0) + 1
-    summary_parts = []
-    if counts["passed"]: summary_parts.append(f"{counts['passed']} passed")
-    if counts["failed"]: summary_parts.append(f"{counts['failed']} failed")
-    if counts["skipped"]: summary_parts.append(f"{counts['skipped']} skipped")
-    if counts["xfailed"]: summary_parts.append(f"{counts['xfailed']} xfailed")
-    total_dur = sum(r["duration_s"] for r in results)
-    lines.append("")
-    lines.append("=" * 60)
-    lines.append(", ".join(summary_parts) + f" in {total_dur:.2f}s")
-    return "\n".join(lines)
+        return "(aucun verdict pytest)"
+    return "\n".join(f"{r['outcome'].upper():8} {r['nodeid']} [{r['phase']}] ({r['duration_s']:.3f}s)"
+                     for r in results)
 
 
 def _gen_skipped_block(results: list[dict]) -> str:
-    skipped = [r for r in results if r["outcome"] == "skipped"]
-    xfs = [r for r in results if r["wasxfail"]]
-    if not skipped and not xfs:
-        return "_Aucun test skipped ou xfailed._"
     parts = []
-    if skipped:
-        parts.append(f"### {len(skipped)} skipped")
-        for r in skipped:
-            parts.append(f"- `{r['name']}` — {','.join(r['markers']) or 'no-marker'}")
-    if xfs:
-        parts.append(f"\n### {len(xfs)} xfailed")
-        for r in xfs:
-            parts.append(f"- `{r['name']}` — {','.join(r['markers']) or 'no-marker'}")
-    return "\n".join(parts)
+    for outcome in ("skipped", "xfailed"):
+        groups = {}
+        for r in results:
+            if r["outcome"] == outcome:
+                groups.setdefault(r["err_short"] or "raison non précisée", []).append(r["name"])
+        for reason, names in groups.items():
+            parts.append(f"- **{len(names)} {outcome}** — {reason} : " + ", ".join(f"`{n}`" for n in names))
+    return "\n".join(parts) if parts else "_Aucun saut ni XFAIL._"
 
 
 def _run_log_timeline(folder: Path, bucket_s: float = 10.0) -> tuple[str, bool]:
@@ -1478,42 +1348,39 @@ def _run_log_timeline(folder: Path, bucket_s: float = 10.0) -> tuple[str, bool]:
     container = os.environ.get("CALYPSO_CONTAINER", "trying")
     script_host = Path(__file__).resolve().parent.parent / "log_timeline.py"
     script_ct = "/opt/GSM/osmo-qemu-calypso/log_timeline.py"
-    csv_inside = "/tmp/log_timeline.csv"
-    inside = os.path.exists("/.dockerenv")
+    csv_path = folder / "log_timeline.csv"
 
     try:
-        if inside:
+        if container == "local" or os.path.exists("/.dockerenv"):
             r = subprocess.run(
                 ["python3", str(script_host),
-                 "--bucket-s", str(bucket_s), "--csv", csv_inside],
+                 "--bucket-s", str(bucket_s), "--csv", str(csv_path.resolve())],
                 capture_output=True, text=True, timeout=30)
         else:
+            csv_inside = f"/tmp/{folder.name}-log_timeline.csv"
             r = subprocess.run(
                 ["docker", "exec", container, "python3", script_ct,
                  "--bucket-s", str(bucket_s), "--csv", csv_inside],
                 capture_output=True, text=True, timeout=30)
-            # Pull CSV via docker exec cat (docker cp ne voit pas /tmp tmpfs)
-            try:
+            if r.returncode == 0:
+                # docker cp ne voit pas toujours le tmpfs du conteneur.
                 out = subprocess.run(
                     ["docker", "exec", container, "cat", csv_inside],
                     capture_output=True, timeout=15)
                 if out.returncode == 0 and out.stdout:
-                    (folder / "log_timeline.csv").write_bytes(out.stdout)
-            except Exception:
-                pass
-        ascii_out = r.stdout
+                    csv_path.write_bytes(out.stdout)
+                subprocess.run(["docker", "exec", container, "rm", "-f", csv_inside],
+                               capture_output=True, timeout=15)
     except Exception as e:
         return (f"(log_timeline.py failed: {e})", False)
 
-    if inside and os.path.exists(csv_inside):
-        try: (folder / "log_timeline.csv").write_bytes(Path(csv_inside).read_bytes())
-        except Exception: pass
-
-    return (ascii_out, (folder / "log_timeline.csv").exists())
+    return (r.stdout or r.stderr.strip(), r.returncode == 0 and csv_path.is_file())
 
 
 def _try_render_mermaid(mmd_path: Path, png_path: Path) -> bool:
     """Render .mmd → .png via mermaid-cli (mmdc) if available. Returns True on success."""
+    if os.environ.get("CALYPSO_RENDER_PNG") == "0":
+        return False
     mmdc = shutil.which("mmdc")
     if not mmdc:
         # try npx fallback
@@ -1540,41 +1407,51 @@ def _try_render_mermaid(mmd_path: Path, png_path: Path) -> bool:
 def pytest_sessionfinish(session, exitstatus):
     """Write mermaid diagrams + coherent markdown report + bundle zip.
 
-    Skip output entirely if no test actually ran (e.g. `--collect-only` or
-    a fully-deselected run). Rotate older bundles : keep latest N (default 5,
-    override via `CALYPSO_TEST_KEEP`).
+    Collection-only is not a run. Actual runs with no results still publish a
+    report, so a previous successful session doesn't stand in for them.
     """
-    # 0. Skip if nothing ran — avoids polluting /tmp with empty bundles on
-    #    every `--collect-only` invocation.
-    if not _MERMAID_RESULTS:
-        terminal = session.config.pluginmanager.get_plugin("terminalreporter")
-        if terminal is not None:
-            terminal.write_sep("=", "Mermaid report skipped (no tests ran)", purple=True)
+    if session.config.option.collectonly or os.environ.get("CALYPSO_NO_REPORT") == "1":
         return
+    _publish_progress(tests_done=True)
+    terminal = session.config.pluginmanager.get_plugin("terminalreporter")
+    try:
+        _write_session_report(session, exitstatus, terminal)
+    except Exception as exc:
+        if terminal is not None:
+            terminal.write_line(f"Rapport pytest incomplet : {type(exc).__name__}: {exc}", red=True)
+
+
+def _write_session_report(session, exitstatus, terminal):
+    finished = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    elapsed = time.monotonic() - _STARTED_CLOCK
+    selected_ids = {item.nodeid for item in session.items}
+    reported_ids = {r["nodeid"] for r in _MERMAID_RESULTS if r["phase"] != "collect"}
+    try:
+        import banc
+        mode = banc.MODE
+    except (ImportError, OSError):
+        mode = os.environ.get("CALYPSO_MODE", "?")
 
     out_dir = Path(os.environ.get("CALYPSO_TEST_OUT", "/tmp"))
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # 0b. Rotate : delete old test_results_* artifacts before creating new one.
-    keep_n = int(os.environ.get("CALYPSO_TEST_KEEP", "5"))
-    old_dirs = sorted(out_dir.glob("test_results_2*"),
+    keep_old = max(0, int(os.environ.get("CALYPSO_TEST_KEEP", "5")) - 1)
+    old_dirs = sorted((p for p in out_dir.glob("test_results_2*") if p.is_dir()),
                       key=lambda p: p.stat().st_mtime, reverse=True)
     old_zips = sorted(out_dir.glob("test_results_2*.zip"),
                       key=lambda p: p.stat().st_mtime, reverse=True)
-    for stale in old_dirs[keep_n:]:
-        if stale.is_dir():
-            shutil.rmtree(stale, ignore_errors=True)
-        else:
-            try: stale.unlink()
-            except Exception: pass
-    for stale in old_zips[keep_n:]:
+    for stale in old_dirs[keep_old:]:
+        shutil.rmtree(stale, ignore_errors=True)
+    for stale in old_zips[keep_old:]:
         try: stale.unlink()
         except Exception: pass
 
     # Per-run folder + zip
-    ts_id = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    ts_id = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     folder = out_dir / f"test_results_{ts_id}"
     folder.mkdir(parents=True, exist_ok=True)
+    has_results = bool(_MERMAID_RESULTS)
 
     # ---- Diag bundle AUTO (a chaque run) : make_diag_bundle.sh -> tar dans le
     #      folder (donc zippe) + copie a la racine out_dir (/root/test_reports),
@@ -1584,7 +1461,7 @@ def pytest_sessionfinish(session, exitstatus):
     try:
         import subprocess as _sp0
         _bscript = Path(__file__).resolve().parent.parent / "make_diag_bundle.sh"
-        if (_bscript.exists()
+        if (has_results and _bscript.exists()
                 and os.environ.get("CALYPSO_SKIP_DIAG_BUNDLE", "0") != "1"
                 and not os.environ.get("CALYPSO_DIAG_BUNDLE")):
             _sp0.run(["bash", str(_bscript)],
@@ -1610,16 +1487,17 @@ def pytest_sessionfinish(session, exitstatus):
     for cat, layers in tree.items():
         for layer, tests in layers.items():
             flat_layer.setdefault(layer, []).extend(tests)
-    counts = {"passed": 0, "failed": 0, "skipped": 0, "xfailed": 0}
-    for r in _MERMAID_RESULTS:
-        if r["wasxfail"]: counts["xfailed"] += 1
-        else: counts[r["outcome"]] = counts.get(r["outcome"], 0) + 1
+    counts = counts_for(_MERMAID_RESULTS)
+    meta = {"mode": mode, "started_at": _STARTED_AT, "finished_at": finished,
+            "duration_s": elapsed, "exit_code": int(exitstatus), "selected": len(session.items),
+            "deselected": _DESELECTED, "unreported": len(selected_ids - reported_ids)}
+    results_json = json.dumps({**meta, "counts": counts, "tests": _MERMAID_RESULTS},
+                              indent=2, ensure_ascii=False)
 
     # Write results.json EARLY — _gen_abstract_audit() lit ce fichier pendant
     # la construction du markdown ; sans ça abstract.py reçoit folder vide.
-    (folder / "results.json").write_text(
-        json.dumps({"counts": counts, "tests": _MERMAID_RESULTS},
-                   indent=2, default=str))
+    (folder / "results.json").write_text(results_json, encoding="utf-8")
+    atomic_write(out_dir / "results.json", results_json, readable=True)
 
     # Build diagrams
     full_diagram = _build_mermaid()
@@ -1640,12 +1518,16 @@ def pytest_sessionfinish(session, exitstatus):
                           (detail_mmd,   "detail.png"),
                           (full_mmd,     "full.png")]:
         dst = folder / dst_name
-        if _try_render_mermaid(src, dst):
+        if has_results and _try_render_mermaid(src, dst):
             rendered.append(dst)
 
     # Run log_timeline.py — produces CSV in folder + ASCII table (no PNG;
     # plotting is done by RStudio/Quarto R chunk reading the CSV directly)
-    log_timeline_table, _csv_ok = _run_log_timeline(folder, bucket_s=10.0)
+    log_timeline_table, timeline_ok = (_run_log_timeline(folder, bucket_s=10.0) if has_results
+                                       else ("(aucune série mesurée par cette session)", False))
+    if timeline_ok:
+        csv_path = folder / "log_timeline.csv"
+        atomic_write(out_dir / csv_path.name, csv_path.read_text(encoding="utf-8"), readable=True)
 
     # Markdown report — GitHub-flavored (```mermaid blocks render natively)
     # Note : les edges entre catégories / layers utilisent `-.->` (dashed
@@ -1653,15 +1535,25 @@ def pytest_sessionfinish(session, exitstatus):
     # parse `~~~` mais ne respecte pas le hint de layout vertical → les
     # subgraphs s'étalent horizontalement. Le `-.->` est visible mais
     # préserve l'ordre TB sur tous les renderers (GitHub, Quarto, mermaid.live).
-    ts_start = datetime.datetime.now().isoformat(timespec="seconds")
+    config = session.config
+    marker = config.getoption("markexpr")
+    args = (["-m", marker] if marker else []) + list(config.args)
+    run_context = (f"**Mode :** `{mode}` · **Début :** `{_STARTED_AT}` · **Fin des tests :** `{finished}` "
+                   f"· **Durée des tests :** {elapsed:.2f} s\n\n"
+                   f"**Sélection :** {len(session.items)} test(s) · **Désélectionnés :** {_DESELECTED}"
+                   + (f" · **Sans résultat :** {meta['unreported']}" if meta["unreported"] else "")
+                   + (f" · **Filtre :** `{marker}`" if marker else ""))
+    replay = f"cd {shlex.quote(str(config.invocation_params.dir))}\n"
+    replay += f"CALYPSO_MODE={shlex.quote(mode)} python3 -m pytest -ra {shlex.join(args)}"
+    irda_used = any("runtime_irda" in r["markers"] for r in _MERMAID_RESULTS)
     fmt_kwargs = dict(
-        timestamp        = ts_start,
-        timestamp_end    = datetime.datetime.now().isoformat(timespec="seconds"),
-        out_dir          = folder,
-        global_status_block = _gen_global_status_block(counts),
+        run_context         = run_context,
+        replay_cmd          = replay,
+        diagram_path        = "test_results.mmd",
+        global_status_block = _gen_global_status_block(counts, int(exitstatus)),
         pipeline_mermaid    = pipeline_only,
         pipeline_commentary = _gen_pipeline_commentary(flat_layer),
-        blockers_block      = _gen_blockers_block(_MERMAID_RESULTS, flat_layer),
+        blockers_block      = _gen_blockers_block(_MERMAID_RESULTS),
         layers_commentary   = _gen_layers_commentary(tree),
         detail_mermaid      = detail_only,
         skipped_block       = _gen_skipped_block(_MERMAID_RESULTS),
@@ -1669,12 +1561,12 @@ def pytest_sessionfinish(session, exitstatus):
         log_timeline_table  = log_timeline_table,
         log_timeline_bucket = "10",
         test_catalog        = _gen_test_catalog(_MERMAID_RESULTS),
-        irda_plan_status    = _gen_irda_plan_status(),
+        irda_plan_status    = "## Plan IrDA\n\n" + _gen_irda_plan_status() if irda_used else "",
         full_test_annex     = _gen_full_annex(_MERMAID_RESULTS),
         detail_per_category = _gen_detail_per_category_md(tree),
-        diag_snapshot       = _gen_diag_snapshot(),
-        diag_bundle_annex   = _gen_diag_bundle_annex(),
-        abstract_audit      = _gen_abstract_audit(folder),
+        diag_snapshot       = _gen_diag_snapshot() if has_results else "_Aucun verdict à analyser._",
+        diag_bundle_annex   = _gen_diag_bundle_annex() if has_results else "_Aucun verdict à analyser._",
+        abstract_audit      = _gen_abstract_audit(folder) if has_results else "_Aucun verdict à analyser._",
         blockers_chapter    = _gen_blockers_chapter(_MERMAID_RESULTS),
         env_block           = _gen_env_block(),
     )
@@ -1696,7 +1588,11 @@ def pytest_sessionfinish(session, exitstatus):
     md = md + annex_section
 
     md_path = folder / "test_results.md"
-    md_path.write_text(_deaccent(md), encoding="utf-8")
+    md_path.write_text(md, encoding="utf-8")
+    (folder / "test_results.mmd").write_text(full_diagram, encoding="utf-8")
+    # Publier les sources du même run avant les rapports dérivés (Rmd/GRAFCET).
+    atomic_write(out_dir / "test_results.md", md, readable=True)
+    (out_dir / "test_results.mmd").write_text(full_diagram, encoding="utf-8")
     # Standalone copies (top-level + per-run folder) pour collage rapide
     (folder / "report.md").write_text(_deaccent(report_md), encoding="utf-8")
     (out_dir / "report.md").write_text(_deaccent(report_md), encoding="utf-8")
@@ -1801,74 +1697,29 @@ def pytest_sessionfinish(session, exitstatus):
 
     # ---- RAPPORT COMPLET : structure test_results (qui rend) + GRAFCET go-live
     #      + synthese (% pondere) en tete + conclusion dynamique en pied. -------
-    try:
-        import grafcet_gen as _gg
-        _st = _gg.derive_status()
-        _tot, _path, _rows = _gg._weighted_pct(_st)
-        _intro = (
-            "# Synthese go-live\n\n"
-            "Rapport unifie : etat du go-live DSP (GRAFCET) + resultats de tests + conclusion.\n\n"
-            "**Progression chemin (ponderee) : %d %%** — FBSB (d_fb_det) 25%% + camping 22%% = 47%% du but ; "
-            "total etapes atteintes %d %%.\n\n" % (_path, _tot)
-            + _gg._report_md_body(_st, "") + "\n\n"
-        )
-        # RESPECTE test_results.qmd : seulement flowchart/graph (rendent). sequenceDiagram/
-        # timeline cassent le mermaid de Quarto -> gardes en .mmd split + PDF (mmdc les supporte).
-        _graf = ["## GRAFCET interprete\n\n```{mermaid}\n" + _mermaid_for_quarto(_gg._mermaid(_st)) + "\n```\n"]
-        _graf.append("_(sequence go-live + timeline : voir sequence.mmd / timeline.mmd et rapport.pdf)_\n")
-        _graf_block = "# GRAFCET go-live & chaine I/Q\n\n" + "\n".join(_graf) + "\n"
-        _det = _st.get("detect"); _r3 = _st.get("rank3")
-        _wall = ("le correlateur produit d_fb_det -> camp natif possible"
-                 if _det == "ok" else
-                 "le kernel FB 0xa076 n'est jamais atteint (AR5 jamais 0x2a00) -> d_fb_det=0 -> pas de camp natif")
-        _concl = (
-            "# Conclusion\n\n"
-            "**Ce qui marche :** boot DSP, romload, SIM, go-live (IMR=0x52fd arme), LOST=0, "
-            "frame-IT servie (vec28 via PRIO), PM MEAS reel.\n\n"
-            "**Mur actuel (RANK3) :** " + _wall + ".\n\n"
-            "**Racine identifiee :** bugs du decodeur C54x de l'emulateur sur les opcodes DU correlateur "
-            "(branches 0xF8 BC decodees par nibble ; MAC 0x30-0x37 / 0x50-0x59). Fix §4-G pose gate "
-            "CALYPSO_C54X_FIX_BC ; traceur CORR-FLOW pret.\n\n"
-            "**Prochain levier :** capturer le chemin du handler 0x8d00 (CALYPSO_CORR_FLOW=1) et corriger "
-            "le decode de l'instruction qui ecarte le flux de 0xa076.\n"
-        )
-        # --- QMD unifie (Quarto : ```{mermaid}) ---
-        _rapport_qmd = (_QMD_FRONTMATTER + _intro + _graf_block
-                        + "# Pipeline & tests detailles\n\n" + qmd_body + "\n\n" + _concl)
-        (folder / "rapport.qmd").write_text(_deaccent(_rapport_qmd), encoding="utf-8")
-        (out_dir / "rapport.qmd").write_text(_deaccent(_rapport_qmd), encoding="utf-8")
-        # --- MD unifie (GitHub : ```mermaid) ---
-        _graf_md = ["# GRAFCET go-live & chaine I/Q\n",
-                    "## GRAFCET interprete\n\n```mermaid\n" + _mermaid_for_quarto(_gg._mermaid(_st)) + "\n```\n"]
-        _rapport_md = (_intro + "\n".join(_graf_md) + "\n# Pipeline & tests detailles\n\n"
-                       + report_md + "\n\n" + _concl)
-        (folder / "rapport.md").write_text(_deaccent(_rapport_md), encoding="utf-8")
-        (out_dir / "rapport.md").write_text(_deaccent(_rapport_md), encoding="utf-8")
-    except Exception:
-        pass
     # Also keep Quarto-friendly .mmd files (with \n labels) for direct paste
     (folder / "pipeline.qmd.mmd").write_text(qmd_pipeline)
     (folder / "detail.qmd.mmd").write_text(qmd_detail)
 
-    # ---- GRAFCET go-live/IQ (HTML + MD) — généré PAR DÉFAUT à chaque run --------
-    # Statut de chaque RANK dérivé des logs (qemu/osmocon/mobile) via grafcet_gen.
-    try:
-        import grafcet_gen
-        for _gd in (folder, out_dir):
-            _paths = grafcet_gen.write_grafcet(_gd, ts_id)
-        terminal.write_sep("=", f"GRAFCET -> {folder}/grafcet.{{html,md}}", purple=True)
-    except Exception as _ge:  # ne jamais faire échouer la session sur le grafcet
+    if has_results:
         try:
-            terminal.write_line(f"grafcet skip: {_ge}")
-        except Exception:
-            pass
-
-    # (results.json est écrit plus haut, avant la construction du markdown,
-    # parce que `_gen_abstract_audit()` en a besoin pour son audit.)
-
-    # Stable top-level copies (so pytest -v can be pointed at them deterministically)
-    (out_dir / "test_results.md").write_text(md)
-    (out_dir / "test_results.mmd").write_text(full_diagram)
+            import grafcet_gen as gg
+            st = gg.derive_status()
+            intro = ("# Synthèse go-live — observations dans les journaux\n\n"
+                     + gg._report_md_body(st, finished) + "\n\n")
+            graph = _mermaid_for_quarto(gg._mermaid(st))
+            section = "# GRAFCET go-live & chaîne I/Q\n\n"
+            full_qmd = (_QMD_FRONTMATTER + intro + section + f"```{{mermaid}}\n{graph}\n```\n\n"
+                        + "# Pipeline & tests détaillés\n\n" + qmd_body)
+            full_md = (intro + section + f"```mermaid\n{graph}\n```\n\n"
+                       + "# Pipeline & tests détaillés\n\n" + report_md)
+            for dest in (folder, out_dir):
+                (dest / "rapport.qmd").write_text(_deaccent(full_qmd), encoding="utf-8")
+                (dest / "rapport.md").write_text(_deaccent(full_md), encoding="utf-8")
+                gg.write_grafcet(dest, finished)
+        except Exception as exc:  # ne jamais faire échouer la session sur le grafcet
+            if terminal is not None:
+                terminal.write_line(f"grafcet skip: {exc}")
 
     # Zip everything
     zip_path = out_dir / f"test_results_{ts_id}.zip"
@@ -1882,8 +1733,11 @@ def pytest_sessionfinish(session, exitstatus):
     # On écrit donc une copie stable du zip dans /root/ pour qu'elle soit
     # accessible directement côté host sans `docker cp`. Override possible
     # via CALYPSO_HOST_PERSIST_DIR (path container côté bind-mount).
-    persist_dir = Path(os.environ.get("CALYPSO_HOST_PERSIST_DIR", "/root"))
-    if persist_dir.exists() and persist_dir.is_dir():
+    persist_dir = os.environ.get("CALYPSO_HOST_PERSIST_DIR")
+    if persist_dir is None and os.path.exists("/.dockerenv"):
+        persist_dir = "/root"
+    if persist_dir and Path(persist_dir).is_dir():
+        persist_dir = Path(persist_dir)
         try:
             persist_zip = persist_dir / "test_results_latest.zip"
             persist_zip.write_bytes(zip_path.read_bytes())
@@ -1892,7 +1746,6 @@ def pytest_sessionfinish(session, exitstatus):
         except Exception:
             pass
 
-    terminal = session.config.pluginmanager.get_plugin("terminalreporter")
     if terminal is not None:
         terminal.write_sep("=", "Mermaid report bundle", purple=True)
         terminal.write_line(f"  folder : {folder}/")
@@ -1900,8 +1753,7 @@ def pytest_sessionfinish(session, exitstatus):
         terminal.write_line(f"  qmd    : {qmd_path}  (RStudio/quarto render)")
         terminal.write_line(f"  zip    : {zip_path}")
         terminal.write_line(f"  latest : {out_dir/'test_results_latest.zip'}")
-        terminal.write_line(f"  PNGs rendered : {len(rendered)}  "
-                            f"({'mmdc found' if shutil.which('mmdc') else 'mmdc absent — only .mmd written'})")
+        terminal.write_line(f"  PNGs rendered : {len(rendered)}")
         terminal.write_line(f"  counts : {counts}")
 
 
@@ -1915,7 +1767,7 @@ def _build_pipeline_only_mermaid(flat_layer: dict) -> str:
         "  classDef brk  fill:#ff5252,stroke:#990000,color:#fff,stroke-width:3px;",
     ]
     prev = None; broken = False
-    for layer in _PIPELINE_ORDER:
+    for layer in _PIPELINE_ORDER + [l for l in flat_layer if l not in _PIPELINE_ORDER]:
         tests = flat_layer.get(layer, [])
         status, p, n = _layer_status(tests)
         if status == "empty": continue
@@ -1927,7 +1779,7 @@ def _build_pipeline_only_mermaid(flat_layer: dict) -> str:
             lines.append(f"  {prev} --> {pid}")
         if status == "fail" and not broken:
             bid = "BREAK_" + _sanitize_node_id(layer)
-            lines.append(f'  {pid} -.->|🛑| {bid}["BREAK HERE<br/>{_label(layer)} 0% pass"]')
+            lines.append(f'  {pid} -.->|🛑| {bid}["À examiner<br/>{_label(layer)} 0/{n}"]')
             lines.append(f"  class {bid} brk;")
             broken = True
         prev = pid
@@ -1964,8 +1816,8 @@ def _build_detail_per_category(tree: dict) -> dict[str, str]:
         ccls = {"pass":"pass","partial":"partial","fail":"fail"}.get(cstatus,"skip")
         body.append(f'  {cid}["{_label(cat)}<br/>{cp}/{cn}"]')
         class_assigns.append(f"  class {cid} {ccls};")
-        passing = [r for r in cat_tests if r["outcome"] == "passed" and not r["wasxfail"]]
-        non_pass = [r for r in cat_tests if not (r["outcome"] == "passed" and not r["wasxfail"])]
+        passing = [r for r in cat_tests if r["outcome"] == "passed"]
+        non_pass = [r for r in cat_tests if r["outcome"] != "passed"]
         if passing:
             counter += 1
             pid = f"T_{counter:03d}_pass_grp_" + _sanitize_node_id(cat)
@@ -1978,10 +1830,8 @@ def _build_detail_per_category(tree: dict) -> dict[str, str]:
             short = _label(r["name"][:38])
             marker_short = _label(",".join(r["markers"][:1]))
             layer_short = _label(r.get("layer", ""))
-            label_txt = f"{short}<br/>{layer_short} - {marker_short}<br/>{r['duration_s']:.2f}s"
-            cls = ("xfail" if r["wasxfail"]
-                   else "fail" if r["outcome"] == "failed"
-                   else "skip")
+            label_txt = f"{short}<br/>{layer_short} - {marker_short}<br/>{r['outcome']} - {r['duration_s']:.2f}s"
+            cls = _OUTCOME_CLASS[r["outcome"]]
             body.append(f'  {cid} --> {tid}["{label_txt}"]')
             class_assigns.append(f"  class {tid} {cls};")
         out[cat] = "\n".join(body + class_assigns)
@@ -1996,7 +1846,7 @@ def _gen_detail_per_category_md(tree: dict) -> str:
     for cat in sorted(graphs):
         cat_tests = [t for layer in tree[cat].values() for t in layer]
         cstatus, cp, cn = _layer_status(cat_tests)
-        icon = {"pass":"✅","partial":"🟡","fail":"🛑"}.get(cstatus,"·")
+        icon = {"pass":"✅","partial":"🟡","fail":"🛑","skip":"⚪"}.get(cstatus,"·")
         out.append(f"### {icon} `{cat}` — {cp}/{cn}\n")
         out.append("```mermaid")
         out.append(graphs[cat])
@@ -2024,7 +1874,7 @@ def _gen_detail_per_category_qmd(tree: dict) -> str:
     for cat in sorted(graphs):
         cat_tests = [t for layer in tree[cat].values() for t in layer]
         cstatus, cp, cn = _layer_status(cat_tests)
-        icon = {"pass":"✅","partial":"🟡","fail":"🛑"}.get(cstatus,"·")
+        icon = {"pass":"✅","partial":"🟡","fail":"🛑","skip":"⚪"}.get(cstatus,"·")
         out.append(f"### {icon} `{cat}` — {cp}/{cn}\n")
         out.append("```{mermaid}")
         out.append(_to_qmd(graphs[cat]))
@@ -2077,8 +1927,8 @@ def _build_detail_only_mermaid(tree: dict) -> str:
             if prev_lid is not None:
                 body.append(f"    {prev_lid} -.-> {lid}")
             prev_lid = lid
-            passing = [r for r in lt if r["outcome"] == "passed" and not r["wasxfail"]]
-            non_pass = [r for r in lt if not (r["outcome"] == "passed" and not r["wasxfail"])]
+            passing = [r for r in lt if r["outcome"] == "passed"]
+            non_pass = [r for r in lt if r["outcome"] != "passed"]
             if passing:
                 counter += 1
                 pid = f"T_{counter:03d}_pass_grp_" + _sanitize_node_id(layer)
@@ -2090,10 +1940,8 @@ def _build_detail_only_mermaid(tree: dict) -> str:
                 tid = f"T_{counter:03d}_" + _sanitize_node_id(r["name"])
                 short = _label(r["name"][:38])
                 marker_short = _label(",".join(r["markers"][:1]))
-                label_txt = f"{short}<br/>{marker_short}<br/>{r['duration_s']:.2f}s"
-                cls = ("xfail" if r["wasxfail"]
-                       else "fail" if r["outcome"] == "failed"
-                       else "skip")
+                label_txt = f"{short}<br/>{marker_short}<br/>{r['outcome']} - {r['duration_s']:.2f}s"
+                cls = _OUTCOME_CLASS[r["outcome"]]
                 body.append(f'    {lid} --> {tid}["{label_txt}"]')
                 class_assigns.append(f"  class {tid} {cls};")
         body.append("  end")

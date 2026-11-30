@@ -11,6 +11,7 @@ import os
 import re
 import sys as _sys
 import warnings as _warnings
+from html import escape
 from pathlib import Path
 
 # fpdf2 >=2.5.2 avertit sur cell(ln=...) : on garde l'API courte, on tait le bruit.
@@ -20,6 +21,8 @@ _warnings.filterwarnings("ignore", message=r'.*parameter "ln" is deprecated.*')
 # /run/user/<uid>/osmo-nitb/logs et /tmp/c54x-pont, strip ANSI, override env.
 # On passe par lui : AUCUN chemin de log en dur ici.
 _sys.path.insert(0, str(Path(__file__).resolve().parent))
+from banc_reporting import STATUSES, run_summary, verdict_label
+
 try:
     import banc  # type: ignore
 except Exception:  # hors pytest / banc indisponible -> repli best-effort
@@ -610,6 +613,8 @@ def _mmdc_cmd():
 
 def _mermaid_png(mmd_text, out_png, scale=1):
     import subprocess, os, shutil
+    if os.environ.get("CALYPSO_RENDER_PNG") == "0":
+        return None
     base = _mmdc_cmd()
     if not base:
         return None
@@ -694,6 +699,8 @@ def _timeline_diagram(st):
 def _temporal_plots(out_dir):
     """Series temporelles tirees des VRAIS journaux (dsp.log : budget trame,
     d_fb_det, rint). PNG best-effort via matplotlib ; aucune donnee -> aucun PNG."""
+    if os.environ.get("CALYPSO_RENDER_PNG") == "0":
+        return []
     pngs = []
     try:
         import matplotlib
@@ -886,110 +893,31 @@ def _use_run_logs(run_dir) -> str:
     return os.path.basename(run_dir.rstrip("/"))
 
 
-def _tests_summary_from_run(run_dir) -> dict:
-    """Résumé par batterie lu dans les existant-pytest-*.txt du RUN archivé
-    (ligne « counts : {...} » écrite par conftest). Aucun pytest relancé :
-    cohérent avec le dossier et le GRAFCET du même run."""
-    import ast, glob
-    bat, tot = {}, dict(passed=0, failed=0, skipped=0, xfailed=0, xpassed=0, errors=0)
-    files = sorted(glob.glob(os.path.join(run_dir, "existant-pytest-*.txt")))
-    for f in files:
-        m0 = re.search(r"existant-pytest-([a-z0-9]+)\.txt", os.path.basename(f))
-        nom = m0.group(1) if m0 else os.path.basename(f)
-        try:
-            txt = open(f, errors="replace").read()
-        except OSError:
-            continue
-        m = re.search(r"counts\s*:\s*(\{[^}]*\})", txt)
-        c = {}
-        if m:
-            try:
-                c = ast.literal_eval(m.group(1))
-            except Exception:
-                c = {}
-        if not c:  # repli : ligne « N passed, M skipped, K failed »
-            for k in ("passed", "failed", "skipped", "xfailed"):
-                mm = re.search(r"(\d+) " + k, txt)
-                if mm:
-                    c[k] = int(mm.group(1))
-        b = dict(passed=c.get("passed", 0), failed=c.get("failed", 0),
-                 skipped=c.get("skipped", 0), xfailed=c.get("xfailed", 0),
-                 xpassed=0, errors=c.get("errors", 0))
-        bat[nom] = b
-        for k in tot:
-            tot[k] += b.get(k, 0)
-    total = sum(tot.values())
-    if not files:
-        return {"error": "aucun existant-pytest-*.txt dans le run"}
-    return dict(total=total, batteries=bat, source=os.path.basename(run_dir.rstrip("/")), **tot)
-
-
-def tests_summary(testdir=None, timeout=300, run_dir=None) -> dict:
-    """Résumé par batterie. Si run_dir : lu dans le RUN archivé (cohérent avec
-    le dossier). Sinon : lance les batteries pytest sur la pile vivante.
-    Retourne {total, passed, failed, skipped, xfailed, errors, batteries, source?}."""
-    if run_dir:
-        return _tests_summary_from_run(run_dir)
-    import subprocess
-    testdir = testdir or str(Path(__file__).resolve().parent)
-    py = os.environ.get("CALYPSO_PY", _sys.executable)
-    try:
-        r = subprocess.run(
-            [py, "-m", "pytest", testdir, "-v", "--tb=no", "-p", "no:cacheprovider",
-             "--continue-on-collection-errors", "-o", "addopts=",
-             "--ignore", os.path.join(testdir, "legacy"),
-             "--ignore", os.path.join(testdir, "archives")],
-            capture_output=True, text=True, timeout=timeout, cwd=testdir)
-        out = r.stdout + "\n" + r.stderr
-    except Exception as e:
-        return {"error": str(e)}
-    bat = {}
-    tot = dict(passed=0, failed=0, skipped=0, xfailed=0, xpassed=0, errors=0)
-    rxl = re.compile(r"^(test_\d+_([a-z]+)[\w]*\.py)::\S+?\s+(PASSED|FAILED|SKIPPED|XFAIL|XPASS|ERROR)")
-    KEY = {"PASSED": "passed", "FAILED": "failed", "SKIPPED": "skipped",
-           "XFAIL": "xfailed", "XPASS": "xpassed", "ERROR": "errors"}
-    for ln in out.splitlines():
-        m = rxl.match(ln.strip())
-        if not m:
-            continue
-        nom, verdict = m.group(2), KEY[m.group(3)]
-        b = bat.setdefault(nom, dict(passed=0, failed=0, skipped=0, xfailed=0, xpassed=0, errors=0))
-        b[verdict] += 1
-        tot[verdict] += 1
-    total = sum(tot.values())
-    if total == 0:
-        # repli : la ligne de synthese « N passed, M skipped » si le -v n'a rien donne
-        for k in tot:
-            mm = re.search(r"(\d+) " + k, out)
-            if mm:
-                tot[k] = int(mm.group(1))
-        total = sum(tot.values())
-    return dict(total=total, batteries=bat, **tot)
+def tests_summary(run_dir=None) -> dict:
+    """Reprend le bilan du lancement d'origine, sans relancer pytest."""
+    if not run_dir:
+        return {"error": "aucun dossier de run fourni"}
+    summary = run_summary(run_dir)
+    return summary if summary["batteries"] else {"error": "aucun verdict pytest dans le run"}
 
 
 def tests_summary_fragment(summary: dict, ts: str = "", run: str = "") -> str:
-    """Bandeau SOBRE (thème cosmo du sous-domaine via --bg/--fg/--line/--acc) en
-    tête de page : réussis/exécutés (jamais « 100% » si des tests sont sautés),
-    tuiles passed/failed/skipped, barre par batterie (dénominateur = exécutés,
-    les sauts N/A ne comptent pas comme trous), run source, horodatage."""
+    """Bilan de l'exécution archivée : verdict, compteurs et détail par batterie."""
     s = summary or {}
-    if s.get("error") or not s.get("total"):
+    if s.get("error") or not s:
         return (f'<section id="tests-panel"><p style="color:var(--mute,#6c757d)">'
-                f'Résumé des tests indisponible{(" : " + s["error"]) if s.get("error") else ""}.</p></section>')
+                f'Résumé des tests indisponible{(" : " + escape(s["error"])) if s.get("error") else ""}.</p></section>')
     passed, failed, skipped = s.get("passed", 0), s.get("failed", 0), s.get("skipped", 0)
     xf, err = s.get("xfailed", 0), s.get("errors", 0)
-    total = s.get("total", 0)
-    actifs = passed + failed  # tests qui ont reellement statue (ni sautes ni xfail)
-    taux = round(100 * passed / actifs) if actifs else 0
-    verdict = "OK" if failed == 0 and err == 0 else f"{failed + err} EN ÉCHEC"
-    vcol = "var(--gok)" if failed == 0 and err == 0 else "var(--gbad)"
+    xp = s["xpassed"]
+    review = passed + failed + err + xp
+    verdict = verdict_label(s["status"])
+    tone = {"pass": "gok", "partial": "gok", "failure": "gbad", "incomplete": "gbad", "xpass": "gwip"}
+    vcol = f'var(--{tone.get(s["status"], "mute")},#6c757d)'
 
     tiles = [("passed", passed, "var(--gok)"), ("failed", failed, "var(--gbad)"),
-             ("skipped", skipped, "var(--mute,#6c757d)")]
-    if xf:
-        tiles.append(("xfail", xf, "var(--gwip)"))
-    if err:
-        tiles.append(("errors", err, "var(--gbad)"))
+             ("errors", err, "var(--gbad)"), ("skipped", skipped, "var(--mute,#6c757d)"),
+             ("XFAIL", xf, "var(--gwip)"), ("XPASS", xp, "var(--gwip)")]
     tcells = "".join(
         f'<div class="ttile"><div class="tv" style="color:{c}">{v}</div><div class="tk">{k}</div></div>'
         for k, v, c in tiles)
@@ -1001,26 +929,24 @@ def tests_summary_fragment(summary: dict, ts: str = "", run: str = "") -> str:
         b = bats.get(nom)
         if not b:
             continue
-        p, f, sk = b.get("passed", 0), b.get("failed", 0), b.get("skipped", 0)
-        # denominateur = EXECUTES (passed+failed) : les sauts (mode N/A, opt-in)
-        # ne sont pas des trous de couverture, on les note a part.
-        nexec = p + f + b.get("errors", 0)
+        p, sk = b["passed"], b["skipped"]
+        problems = b["failed"] + b["errors"] + b["xpassed"]
+        nexec = p + problems
         wok = round(100 * p / nexec) if nexec else 0
-        wko = round(100 * (f + b.get("errors", 0)) / nexec) if nexec else 0
+        wko = 100 - wok if nexec else 0
         skn = f' <span class="bsk">+{sk} sautés</span>' if sk else ""
+        label = escape(verdict_label(b["status"]))
         bar = (f'<span class="bbar"><i style="width:{wok}%;background:var(--gok)"></i>'
                f'<i style="width:{wko}%;background:var(--gbad)"></i></span>') if nexec else \
               '<span class="bbar bempty"></span>'
         rows.append(
-            f'<div class="brow"><span class="bn">{nom}</span>{bar}'
-            f'<span class="bc">{p}/{nexec}{skn}</span></div>')
+            f'<div class="brow"><span class="bn">{escape(nom)}</span>{bar}'
+            f'<span class="bc">{label} · {p}/{nexec}{skn}</span></div>')
     rows_html = "\n".join(rows)
-    skip_note = (f'<div class="tnote">&#9888; Couverture partielle : {skipped} test(s) '
-                 f'non ex&eacute;cut&eacute;(s) (saut&eacute;s) — le taux porte sur les {actifs} '
-                 f'ex&eacute;cut&eacute;s, pas sur la couverture totale.</div>') if skipped else ""
-    src = run or s.get("source", "")
+    skip_note = ('<div class="tnote">Les sauts et les XFAIL ne valident pas un test.</div>' if skipped or xf else "")
+    src = escape(run or s.get("source", ""))
     gen = (f'<span class="tgen">{("run " + src + " &middot; ") if src else ""}'
-           f'g&eacute;n&eacute;r&eacute; {ts}</span>') if (ts or src) else ""
+           f'g&eacute;n&eacute;r&eacute; {escape(ts)}</span>') if (ts or src) else ""
 
     return f"""<section id="tests-panel">
 <style>
@@ -1034,7 +960,6 @@ def tests_summary_fragment(summary: dict, ts: str = "", run: str = "") -> str:
   #tests-panel .tlab{{font:500 14px var(--gmono);color:var(--mute,#6c757d)}}
   #tests-panel .tverd{{font:700 13px var(--gmono);letter-spacing:.08em;padding:3px 10px;border-radius:20px;color:#fff;background:{vcol}}}
   #tests-panel .tgen{{margin-left:auto;font:500 12px var(--gmono);color:var(--mute,#6c757d)}}
-  #tests-panel .tmeta{{color:var(--mute,#6c757d);font-size:13px;margin-top:2px}}
   #tests-panel .tnote{{margin-top:12px;font-size:12.5px;color:var(--gwip);background:rgba(192,138,22,.08);
     border:1px solid rgba(192,138,22,.3);border-radius:8px;padding:8px 12px}}
   #tests-panel .ttiles{{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:10px;margin:16px 0}}
@@ -1050,11 +975,10 @@ def tests_summary_fragment(summary: dict, ts: str = "", run: str = "") -> str:
   #tests-panel .bempty{{background:repeating-linear-gradient(45deg,var(--line,#dee2e6) 0 4px,transparent 4px 8px)}}
 </style>
 <div class="thead">
-  <span class="tbig">{passed}</span><span class="tlab">r&eacute;ussis / {actifs} ex&eacute;cut&eacute;s</span>
+  <span class="tbig">{passed}</span><span class="tlab">r&eacute;ussis / {review} verdicts &eacute;valu&eacute;s</span>
   <span class="tverd">{verdict}</span>
   {gen}
 </div>
-<div class="tmeta">{failed} &eacute;chec(s) &middot; {skipped} saut&eacute;(s) &middot; {total} collect&eacute;s &middot; {taux}% des ex&eacute;cut&eacute;s r&eacute;ussis</div>
 <div class="ttiles">{tcells}</div>
 {rows_html}
 {skip_note}
@@ -1177,21 +1101,15 @@ def fragment_md(summary: dict, st: dict, ts: str = "", run: str = "") -> str:
     que les fragments HTML), placée en tête du dossier.qmd pour le PDF pandoc."""
     s = summary or {}
     out = ["## Résumé des tests", ""]
-    if s.get("error") or not s.get("total"):
+    if s.get("error") or not s:
         out += ["_Résumé des tests indisponible._", ""]
     else:
-        p, f = s.get("passed", 0), s.get("failed", 0) + s.get("errors", 0)
-        sk, tot = s.get("skipped", 0), s.get("total", 0)
-        ex = p + f
-        out += [f"**{p} réussis / {ex} exécutés** — {f} échec(s) · {sk} sauté(s) · "
-                f"{tot} collectés — run `{run or s.get('source') or 'live'}` — généré {ts}", ""]
-        if sk:
-            out += [f"> Couverture partielle : {sk} test(s) non exécuté(s) (sautés). "
-                    f"Le taux porte sur les {ex} exécutés, pas sur la couverture totale.", ""]
-        out += ["| Batterie | Réussis / exécutés | Sautés |", "|---|---|---|"]
-        for nom, b in s.get("batteries", {}).items():
-            ne = b.get("passed", 0) + b.get("failed", 0) + b.get("errors", 0)
-            out.append(f"| {nom} | {b.get('passed', 0)} / {ne} | {b.get('skipped', 0) or ''} |")
+        out += [f"**{verdict_label(s['status'])}** — run `{run or s['source']}` — généré {ts}", "",
+                "| Batterie | Verdict | Réussis | Échecs | Erreurs | Sautés | XFAIL | XPASS |",
+                "|---|---|---:|---:|---:|---:|---:|---:|"]
+        for nom, b in s["batteries"].items():
+            counts = " | ".join(str(b[k]) for k in STATUSES)
+            out.append(f"| {nom} | {verdict_label(b['status'])} | {counts} |")
         out.append("")
     tot_pct, path, _ = _weighted_pct(st)
     badge = {"ok": "VALIDE", "wip": "EN COURS", "bad": "MANQUANT"}

@@ -5,8 +5,11 @@
 # par defaut, les cinq couches 1 avec --all). Les liens <mode>/ du dossier de
 # campagne pointent vers les runs ; rapport.py les lit tous.
 campagne_run() {
-    local stamp; stamp="$(date +%Y%m%d-%H%M%S)"
-    local dir="/root/banc-max-campagne-$stamp"; mkdir -p "$dir"
+    local OUT STAMP MODE=campagne RAPPORT_DEBUT="" RAPPORT_ACTIF=""
+    local -a NOMS=()
+    local -A VERD=() DET=() RAPPORT_TITRES=()
+    lib_dossier_run banc-max-campagne || { say "impossible de créer le dossier de campagne"; return 1; }
+    local dir="$OUT" stamp="$STAMP"
     local extra=() a mode rc
     local modes="${MODES_CAMPAGNE:-grgsm dsp}"
     # --full, --all et les noms de modes sont « deplies » par la campagne elle-meme :
@@ -21,14 +24,23 @@ campagne_run() {
     done
     head_ "CAMPAGNE $stamp : $(echo $modes | sed 's/ /, puis /g'), jusqu'a l'appel"
     for mode in $modes; do
-        say "── mode $mode ──"
-        QMD_WORKER=0 "$TESTS/banc-max.sh" "--$mode" --restart --continue "${extra[@]}" 2>&1 | tee "$dir/$mode.log"
-        rc=${PIPESTATUS[0]}
-        [ "$rc" = 130 ] && { say "campagne interrompue pendant le mode $mode"; return 130; }
-        local out; out="$(grep -o '/root/banc-max-[0-9-]*' "$dir/$mode.log" | tail -1)"
-        [ -n "$out" ] && ln -sfn "$out" "$dir/$mode"
-        echo "$rc" > "$dir/$mode.rc"
+        NOMS+=("$mode"); VERD[$mode]=NON-TESTE; DET[$mode]=""
     done
+    rapport_init
+    for mode in $modes; do
+        say "── mode $mode ──"
+        RAPPORT_ACTIF="$mode"
+        rapport_live running
+        QMD_WORKER=0 BANC_CAMPAGNE_DIR="$dir" bash "$TESTS/banc-max.sh" "--$mode" --restart --continue "${extra[@]}" 2>&1 | tee "$dir/$mode.log"
+        rc=${PIPESTATUS[0]}
+        [ "$rc" = 130 ] && { say "campagne interrompue pendant le mode $mode"; rapport_finaliser interrupted; return 130; }
+        echo "$rc" > "$dir/$mode.rc"
+        VERD[$mode]=OK; [ "$rc" = 0 ] || VERD[$mode]=ECHEC
+        DET[$mode]="Code de sortie : $rc"
+        RAPPORT_ACTIF=""
+        rapport_live running
+    done
+    rapport_live collecting
     # Le rapport : les echelles en colonnes (une par mode), puis les couvertures.
     {
         echo "=== CAMPAGNE $stamp — echelle des elements : $modes ==="
@@ -62,6 +74,8 @@ campagne_run() {
     # Le PDF : meme contenu, mis en page, plus les extraits de preuve.
     if "$TESTS/rapport.py" "$dir" > "$dir/rapport-pdf.log" 2>&1; then say "PDF     : $dir/rapport.pdf"
     else say "PDF non produit (voir $dir/rapport-pdf.log)"; fi
+    rapport_finaliser finished
+    RAPPORT_DEBUT=""
     # Le dossier en ligne : la campagne et ses runs (liens resolus, os.walk ne les
     # suit pas), rien des bancs precedents.
     local runs=("$dir"); for mode in $modes; do [ -L "$dir/$mode" ] && runs+=("$(readlink -f "$dir/$mode")"); done

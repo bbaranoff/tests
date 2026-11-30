@@ -172,7 +172,7 @@ const mb = (f) => (fs.statSync(f).size / 1048576).toFixed(1) + " Mo";
 console.log(`${src} → public/index.html (${mb("public/index.html")}), ${toc.length} entrées de sommaire`);
 
 // --- En tête de page : résumé DYNAMIQUE des tests + panneau GRAFCET go-live ---
-// grafcet_gen.py "fragments" lance les batteries pytest (résumé), rend le grafcet
+// grafcet_gen.py "fragments" relit les verdicts pytest du run, rend le grafcet
 // en SVG clair (npx mmdc) et écrit fragment.html + rapport.pdf. On injecte le
 // fragment juste après l'en-tête du dossier et on sert le PDF à la racine.
 // Best-effort : ne bloque jamais le deploy.

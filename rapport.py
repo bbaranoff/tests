@@ -6,10 +6,9 @@
 #   rapport.py DIR --out fichier.pdf
 #
 # Il ne mesure rien : il met en page ce que les modules ont ecrit (verdict.txt,
-# couverture.txt, existant-*.txt, pytest/test_results.md, voix-analyse.txt,
+# couverture.txt, existant-*.txt, pytest/<famille>/results.json, voix-analyse.txt,
 # ussd-vty.txt, msc-statistics.txt...). Tout chiffre du PDF a son fichier
 # source dans le dossier du run, cite en annexe.
-import json
 import os
 import re
 import sys
@@ -25,6 +24,9 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (KeepTogether, PageBreak, Paragraph, SimpleDocTemplate,
                                 Spacer, Table, TableStyle)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "pytest"))
+from banc_reporting import FAMILIES, PROBLEMS, STATUSES, run_summary, verdict_label
 
 # ── Police : DejaVu pour les accents, « », ✓ ✗ ; Helvetica sinon ────────────
 FONT, FONT_B, FONT_M = "Helvetica", "Helvetica-Bold", "Courier"
@@ -100,17 +102,15 @@ def lire_run(d):
                           if re.search(r"cell selection|ARFCN=|radio resource|mobility management|IMSI", l))
     r["existants"] = {}
     for f in sorted(d.glob("existant-*.txt")):
+        if f.name.startswith("existant-pytest-"):
+            continue
         t = lire(f)
         r["existants"][f.stem.replace("existant-", "")] = {
             "ok": len(re.findall(r"^\s*✓", t, re.M)), "ko": len(re.findall(r"^\s*✗", t, re.M)),
             "lignes_ko": [l.strip() for l in t.splitlines() if re.match(r"^\s*✗", l)][:12],
             "resume": " ".join(re.findall(r"\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed)", t)),
         }
-    r["pytest_md"] = lire(d / "pytest" / "test_results.md")
-    try:
-        r["pytest_json"] = json.loads(lire(d / "pytest" / "results.json") or "null")
-    except Exception:
-        r["pytest_json"] = None
+    r["pytest"] = run_summary(d)
     r["journaux"] = sorted(p.name for p in d.iterdir() if p.is_file())
     return r
 
@@ -271,37 +271,43 @@ def construire(runs, out, titre_dir):
                 st.append(bloc_mono(r["couv_compteurs"]))
 
         # ── 4. Tests existants ──
-        if r["existants"]:
+        if r["existants"] or r["pytest"]["batteries"]:
             st.append(PageBreak())
-            st.append(Paragraph(f"4. Tests déjà écrits, rejoués — mode {esc(r['mode'])}", S["h1"]))
-            rows = [[cellule("suite", bold=True), cellule("✓", bold=True), cellule("✗", bold=True), cellule("résumé / premières lignes en échec", bold=True)]]
-            for k, e in r["existants"].items():
-                det = e["resume"] or "\n".join(e["lignes_ko"])
-                rows.append([cellule(k), cellule(str(e["ok"])), cellule(str(e["ko"])), cellule(det)])
-            t = Table(rows, colWidths=[35 * mm, 10 * mm, 10 * mm, 115 * mm], repeatRows=1)
-            t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#dddddd")), ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#bbbbbb")),
-                                   ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-            st.append(t)
-            if r["pytest_md"]:
-                st.append(Paragraph("Suite pytest Calypso — statut global (pytest/test_results.md)", S["h2"]))
-                md = r["pytest_md"]
-                deb = md.find("## Status global")
-                fin = md.find("## Pipeline")
-                extrait = md[deb:fin if fin > deb else deb + 1200] if deb >= 0 else md[:1200]
-                st.append(bloc_mono(extrait, 30))
-                if r["pytest_json"] and isinstance(r["pytest_json"], dict):
-                    tests = r["pytest_json"].get("tests") or r["pytest_json"].get("results") or []
-                    if isinstance(tests, list) and tests:
-                        ko = [t for t in tests if str(t.get("outcome", t.get("status", ""))).lower() in ("failed", "error")]
-                        if ko:
-                            st.append(Paragraph(f"Tests en échec ({len(ko)})", S["h2"]))
-                            st.append(bloc_mono("\n".join(str(t.get("nodeid", t.get("name", "?"))) for t in ko), 40))
+            st.append(Paragraph(f"4. Résultats des suites — mode {esc(r['mode'])}", S["h1"]))
+            style = TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#dddddd")),
+                                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#bbbbbb")),
+                                ("VALIGN", (0, 0), (-1, -1), "TOP")])
+            if r["existants"]:
+                rows = [[cellule(label, bold=True) for label in ("suite", "✓", "✗", "résumé")]]
+                for name, e in r["existants"].items():
+                    det = e["resume"] or "\n".join(e["lignes_ko"])
+                    rows.append([cellule(name), cellule(str(e["ok"])), cellule(str(e["ko"])), cellule(det)])
+                st.append(Table(rows, colWidths=[35 * mm, 10 * mm, 10 * mm, 115 * mm], repeatRows=1, style=style))
+            summary = r["pytest"]
+            if summary["batteries"]:
+                st.append(Paragraph(f"Pytest — {esc(verdict_label(summary['status']))}", S["h2"]))
+                rows = [[cellule(label, bold=True) for label in (
+                    "Famille", "Verdict", "Réussis", "Échecs", "Erreurs", "Sautés", "XFAIL", "XPASS")]]
+                issues = []
+                for name, family in summary["batteries"].items():
+                    counts = ["—" if family["status"] == "not_run" else str(family[k]) for k in STATUSES]
+                    row = [FAMILIES.get(name, name), verdict_label(family["status"]), *counts]
+                    rows.append([cellule(label) for label in row])
+                    for test in family.get("tests", []):
+                        if test["outcome"] in PROBLEMS:
+                            issues.append(f"{test['outcome'].upper()} ({test.get('phase', 'call')}) {test['nodeid']}")
+                widths = [46, 34, 15, 14, 14, 13, 17, 17]
+                st.append(Table(rows, colWidths=[w * mm for w in widths], repeatRows=1, style=style))
+                if issues:
+                    st.append(Paragraph(f"Verdicts à examiner ({len(issues)})", S["h2"]))
+                    st.append(bloc_mono("\n".join(issues), 40))
 
     # ── 5. Annexe ──
     st.append(PageBreak())
     st.append(Paragraph("5. Annexe — d'où vient chaque chiffre", S["h1"]))
     st.append(Paragraph("Chaque run laisse un dossier /root/banc-max-&lt;date&gt;/ ; la campagne y pointe par des liens grgsm/ et dsp/. "
                         "verdict.txt = le tableau ; couverture.txt = la couverture ; existant-*.txt = sorties brutes des suites rejouées ; "
+                        "pytest/&lt;famille&gt;/results.json = verdicts et diagnostics pytest ; "
                         "show-ms-*.txt, msc-*.txt, *-vty.txt = lectures VTY ; *.log = journaux copiés (mobile, qemu, osmocon, dsp, pont) ; "
                         "voix-*.wav/.raw = le ton injecté et ce qui est revenu.", S["p"]))
     for r in runs:

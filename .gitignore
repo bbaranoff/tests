@@ -1,0 +1,7 @@
+# Dossiers de run générés par tout-en-un.py.
+/tout-en-un-*.qmd
+/tout-en-un-*.md
+/.banc-runs/
+__pycache__/
+.pytest_cache/
+*.pyc

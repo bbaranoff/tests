@@ -19,6 +19,8 @@ DSPDIR=/tmp/c54x-pont                 # journaux du montage dsp (c54x_exe/run.sh
 PONT_LOG=/dev/shm/pont.log            # le pont, dans les deux montages
 SMS_TXT=/root/.osmocom/bb/sms.txt
 NOMS=(); declare -A VERD DET; CHAINE_OK=1; ECHECS=0
+declare -A RAPPORT_TITRES=()
+RAPPORT_DEBUT=""; RAPPORT_ACTIF=""
 IMSI=""; MSISDN=""
 
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -28,6 +30,52 @@ say()   { printf '  %s\n' "$*"; }
 head_() { printf '\n%s== %s ==%s\n' "$B" "$*" "$Z"; }
 mod_nom() { basename "$1" .sh | sed 's/^[0-9]*-//'; }
 liste_contient() { case ",$1," in *",$2,"*) return 0 ;; esac; return 1; }
+barreau_selectionne() {
+    liste_contient "$1" "$2" || { [[ "$2" == pytest-* ]] && liste_contient "$1" pytest; }
+}
+
+rapport_live() {   # $1 = phase ; RAPPORT_ACTIF = barreau affiché en cours
+    [ -n "$RAPPORT_DEBUT" ] || return 0
+    local nom
+    for nom in "${NOMS[@]}"; do
+        printf '%s\0' "$nom" "${VERD[$nom]}" "${RAPPORT_TITRES[$nom]:-}" "${DET[$nom]}"
+    done | python3 -B "$TESTS/pytest/banc_live.py" \
+        "$OUT" "${MODE:-?}" "$RAPPORT_DEBUT" "$1" "$RAPPORT_ACTIF" 2>> "$OUT/rapport-generation.log"
+}
+
+rapport_init() {
+    RAPPORT_DEBUT="$(date -Iseconds)"
+    if rapport_live running; then
+        say "Rapport en direct : $OUT/rapport.html"
+    else
+        say "Rapport HTML indisponible (voir $OUT/rapport-generation.log)"
+    fi
+}
+
+rapport_finaliser() {
+    [ -n "$RAPPORT_DEBUT" ] || return 0
+    if rapport_live "$1"; then
+        say "Rapport final : $OUT/rapport.html"
+        if [ -f "$OUT/sources-rstudio.zip" ]; then
+            say "Sources Quarto : $OUT/rstudio/rapport.qmd"
+            say "Projet RStudio : $OUT/sources-rstudio.zip"
+        else
+            say "Projet RStudio indisponible (voir $OUT/rapport-generation.log)"
+        fi
+    else
+        say "Rapport HTML indisponible (voir $OUT/rapport-generation.log)"
+    fi
+}
+
+lib_dossier_run() {   # $1 = préfixe (banc-max ou banc-max-campagne)
+    local racine="${BANC_OUT_ROOT:-/root}"
+    STAMP="$(date +%Y%m%d-%H%M%S)"
+    mkdir -p -- "$racine" && racine="$(cd -- "$racine" && pwd -P)" || return 1
+    OUT="$racine/$1-$STAMP"
+    # Un run démarré dans la même seconde ne doit pas reprendre les résultats du précédent.
+    [ ! -e "$OUT" ] || OUT="$OUT-$$"
+    mkdir -- "$OUT"
+}
 
 # ── VTY : une commande, une reponse ─────────────────────────────────────────
 # `enable` puis la commande, une seconde de silence pour que nc lise la
@@ -197,8 +245,7 @@ verdict() {   # $1 barreau, $2 OK|ECHEC|SAUTE, $3 detail
 # ouvre (donc l'IMSI presentee) et les process de couche 1. Tout le reste de
 # l'echelle est commun : meme coeur, meme BTS, meme MSC.
 lib_init() {
-    STAMP="$(date +%Y%m%d-%H%M%S)"; OUT="/root/banc-max-$STAMP"
-    mkdir -p "$OUT" || { echo "impossible de creer $OUT" >&2; exit 1; }
+    lib_dossier_run banc-max || { echo "impossible de creer le dossier du banc" >&2; exit 1; }
     if [ -z "$MODE" ] && [ "$RESTART" = 0 ]; then
         # [2026-10-15] les deux couches 1 ont la VTY mobile sur 4247 : le mode se lit
         # au processus (c54x_exe --arm = DSP), plus au port.
@@ -206,7 +253,7 @@ lib_init() {
         elif port_ouvert 4247; then MODE=grgsm
         else
             say "aucune VTY mobile n'ecoute sur 4247 : mode inconnu"
-            say "-> --grgsm ou --dsp, avec --restart pour lancer la pile"; exit 2
+            say "-> --grgsm ou --dsp, avec --restart pour lancer la pile"; return 2
         fi
     fi
     [ -z "$MODE" ] && MODE=grgsm
@@ -253,6 +300,7 @@ lib_init() {
                DSPDIR="$MOB_RUNDIR" ;;
     esac
     IMSI="$(sed -n 's/^ *imsi \([0-9]\{15\}\).*/\1/p' "$MOB_CFG" 2>/dev/null | head -1)"
+    return 0
 }
 # Le journal d'un process, pour ce mode : le plus recent des deux dossiers,
 # parce que run.sh (dsp) et qosmo (grgsm) n'ecrivent pas au meme endroit et
@@ -302,7 +350,8 @@ lib_verdict() {
         printf '\n  %sELEMENT MAX : %d/%d%s  (%s)  mode %s  echecs %d  —  executes %d/%d OK, %d saute(s)%s\n' \
             "$B" "$max" "${#NOMS[@]}" "$Z" "${NOMS[$((max>0 ? max-1 : 0))]}" "$MODE" "$ECHECS" \
             "$ok" "$((ok+ECHECS))" "$sau" "${sautes:+ :$sautes}"
-    } | tee "$OUT/verdict.txt"
+    } > "$OUT/verdict.txt" || return 1
+    cat "$OUT/verdict.txt"
     say "details dans $OUT"
 }
 
@@ -313,41 +362,46 @@ lib_verdict() {
 # pytest/bin/docker et les liens /tmp/*.log servent a l'ancienne suite (legacy/),
 # qui lisait un conteneur ; les nouveaux tests lisent le banc par banc.py.
 pytest_famille() {   # $1 = famille (infra...), $2 = expression -m, [$3 = repertoire de tests]
-    local fam="$1" expr="$2" rep="${3:-.}" py=/root/.env/bin/python3 res mon lien cible
+    local fam="$1" expr="$2" rep="${3:-.}" py=/root/.env/bin/python3 mon lien cible rc=0 raw result
     # pytest peut manquer au venv /root/.env : on retombe sur le python systeme
     # (python3-pytest) avant de SAUTER. Les sondes tournent depuis / : dans
     # tests/ le dossier pytest/ (sans __init__) fait dire « 'pytest' is a package
     # and cannot be directly executed » quand le vrai module est absent, ce qui
     # cache la vraie cause.
     local cand
-    for cand in "$py" /usr/bin/python3; do
+    for cand in "${CALYPSO_PY:-$py}" /usr/bin/python3; do
         ( cd / && "$cand" -m pytest --version ) >/dev/null 2>&1 && { py="$cand"; break; }
         py=""
     done
     [ -n "$py" ] || { verdict "pytest-$fam" SAUTE "pytest absent du venv /root/.env et de /usr/bin/python3 (apt install python3-pytest)"; return; }
     mon="$(ls -t /run/user/*/osmo-nitb/qemu-monitor.sock 2>/dev/null | head -1)"
-    for lien in "/root/qemu.log:$(log_de qemu)" "/tmp/qemu.log:$(log_de qemu)" "/tmp/bridge.log:$(log_de pont)" \
-                "/tmp/mobile.log:$(log_de mobile)" "/tmp/osmocon.log:$(log_de osmocon)" "/tmp/bts.log:$LOGDIR/bts.log" \
-                "/tmp/qemu-calypso-mon.sock:$mon"; do
-        cible="${lien#*:}"; lien="${lien%%:*}"
-        [ -n "$cible" ] && [ -e "$cible" ] || continue
-        if [ ! -e "$lien" ] || [ -L "$lien" ]; then ln -sfn "$cible" "$lien"; fi   # jamais un vrai fichier
-    done
-    mkdir -p "$OUT/pytest/$fam"
+    if [ "$rep" = legacy ]; then
+        for lien in "/root/qemu.log:$(log_de qemu)" "/tmp/qemu.log:$(log_de qemu)" "/tmp/bridge.log:$(log_de pont)" \
+                     "/tmp/mobile.log:$(log_de mobile)" "/tmp/osmocon.log:$(log_de osmocon)" "/tmp/bts.log:$LOGDIR/bts.log" \
+                     "/tmp/qemu-calypso-mon.sock:$mon"; do
+            cible="${lien#*:}"; lien="${lien%%:*}"
+            [ -n "$cible" ] && [ -e "$cible" ] || continue
+            if [ ! -e "$lien" ] || [ -L "$lien" ]; then ln -sfn "$cible" "$lien"; fi   # jamais un vrai fichier
+        done
+    fi
+    [ "${CALYPSO_ACTIF:-0}" = 1 ] || expr="($expr) and not banc_actif"
+    mkdir -p "$OUT/pytest/$fam" || { verdict "pytest-$fam" ECHEC "dossier de résultats inaccessible"; return; }
+    raw="$OUT/existant-pytest-$fam.txt"
     ( cd "$TESTS/pytest" && \
       PATH="$TESTS/pytest/bin:$PATH" CALYPSO_CONTAINER=local CALYPSO_MODE="$MODE" CALYPSO_MODE_TAG="$MODE" \
       CALYPSO_QEMU_LOG="$(log_de qemu)" CALYPSO_MOBILE_LOG="$(log_de mobile)" CALYPSO_OSMOCON_LOG="$(log_de osmocon)" \
+      CALYPSO_PONT_LOG="$(log_de pont)" \
       CALYPSO_MON_SOCK="${mon:-/tmp/qemu-calypso-mon.sock}" CALYPSO_MOBILE_VTY="$MOB_VTY" CALYPSO_HOST_ROOT=/root \
-      CALYPSO_TEST_OUT="$OUT/pytest/$fam" CALYPSO_SKIP_DIAG_BUNDLE=1 QEMU_TREE=/opt/GSM/qosmo \
-      timeout --foreground 900 $py -m pytest -q -ra -p no:cacheprovider --color=no --continue-on-collection-errors -m "$expr" "$rep" ) \
-      2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$OUT/existant-pytest-$fam.txt"
-    res="$(grep -oE '[0-9]+ (passed|failed|errors?|skipped|xfailed|xpassed)' "$OUT/existant-pytest-$fam.txt" | tr '\n' ' ')"
-    [ -f "$OUT/pytest/$fam/test_results.md" ] && res="$res-> pytest/$fam/test_results.md"
-    if grep -qE '(^| )[1-9][0-9]* (failed|errors?)' "$OUT/existant-pytest-$fam.txt"; then
-        verdict "pytest-$fam" ECHEC "$res: $(grep -E '^FAILED' "$OUT/existant-pytest-$fam.txt" | sed 's/^FAILED [^:]*::/ /' | cut -c1-70 | head -3 | tr '\n' ';')"
-    elif grep -qE '[0-9]+ passed' "$OUT/existant-pytest-$fam.txt"; then verdict "pytest-$fam" OK "$res"
-    elif grep -qE '[0-9]+ (skipped|deselected)' "$OUT/existant-pytest-$fam.txt"; then verdict "pytest-$fam" SAUTE "$res"
-    else verdict "pytest-$fam" ECHEC "pytest n'a rien rendu (existant-pytest-$fam.txt)"; fi
+      CALYPSO_TEST_OUT="$OUT/pytest/$fam" CALYPSO_HOST_PERSIST_DIR="" CALYPSO_SKIP_DIAG_BUNDLE=1 QEMU_TREE=/opt/GSM/qosmo \
+      CALYPSO_PYTEST_PROGRESS="$OUT/pytest/$fam/.progress.json" CALYPSO_RENDER_PNG="${CALYPSO_RENDER_PNG:-0}" \
+      timeout --foreground 900 "$py" -B -m pytest -q -ra -p no:cacheprovider --color=no --continue-on-collection-errors -m "$expr" "$rep" ) \
+      > "$raw" 2>&1 || rc=$?
+    printf '%s\n' "$rc" > "$OUT/pytest/$fam/pytest.exit"
+    if result=$("$py" -B "$TESTS/pytest/banc_reporting.py" verdict "$OUT" "$fam"); then
+        verdict "pytest-$fam" "${result%%$'\t'*}" "${result#*$'\t'}"
+    else
+        verdict "pytest-$fam" ECHEC "bilan illisible (pytest code $rc ; ${raw##*/})"
+    fi
 }
 
 # Le dossier en ligne (qmd-worker, tests.pl4y.store) refait avec CE banc seul :

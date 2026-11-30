@@ -70,6 +70,7 @@
 #     banc-max.sh --relances 1          relance la pile si mobile/camp echouent
 #                                       (avec --restart ; defaut 1)
 #     banc-max.sh --only=camp,attache   ne jouer que ces barreaux
+#     banc-max.sh --only=pytest         ne jouer que les suites pytest
 #     banc-max.sh --skip=ms2            tout sauf ceux-la
 #     banc-max.sh --list                les barreaux, dans l'ordre
 #     banc-max.sh --dest 600            numero appele (defaut 600, echo test)
@@ -89,7 +90,10 @@
 #
 #  Sortie : tableau, un barreau par ligne, puis « ELEMENT MAX : N/M ». Tout ce
 #  qui a ete lu (VTY, compteurs, sms.txt, journaux) est dans
-#  /root/banc-max-<date>/. Code de retour : nombre de barreaux en ECHEC.
+#  /root/banc-max-<date>/ (ou sous BANC_OUT_ROOT). Ouvrir rapport.html
+#  dès que le chemin s'affiche : il se rafraîchit pendant l'exécution.
+#  A la fin : rstudio/rapport.qmd et sources-rstudio.zip.
+#  Code de retour : nombre de barreaux en ECHEC.
 # -----------------------------------------------------------------------------
 set -uo pipefail
 
@@ -125,7 +129,10 @@ _stop() {
     INTERROMPU=1
     printf '\n  %sinterrompu (Ctrl-C)%s\n' "${R:-}" "${Z:-}" >&2
     tuer_arbre $$
-    [ "${#NOMS[@]}" -gt 0 ] && [ -n "${OUT:-}" ] && lib_verdict >/dev/null 2>&1
+    if [ "${#NOMS[@]}" -gt 0 ] && [ -n "${OUT:-}" ]; then
+        [ "$MODE" = campagne ] || lib_verdict >/dev/null 2>&1
+        rapport_finaliser interrupted
+    fi
     exit 130
 }
 trap _stop INT TERM
@@ -236,8 +243,6 @@ if [ "$CAMPAGNE" = 0 ] && [ -z "$MODE" ] && [ -z "$ONLY" ] && [ "$RESTART" = 0 ]
     MODE=dsp; RESTART=1; CONTINUE=1
 fi
 if [ "$CAMPAGNE" = 1 ]; then . "$TESTS/modules/_campagne.sh"; campagne_run; exit $?; fi
-lib_init
-say "mode ${B}$MODE${Z}  VTY mobile $MOB_VTY  conf $MOB_CFG  journal $OUT"
 
 # [2026-09-30] UN BARREAU NE PEUT PAS PENDRE. mod_run tourne dans un sous-shell
 # surveille : au-dela de MOD_TIMEOUT secondes (defaut 240, un module peut le
@@ -264,6 +269,11 @@ mod_run_borne() {   # $1 = nom du barreau
             fi
             return
         fi
+        # Le hook pytest publie un instantané par verdict. Le processus parent
+        # reste le seul rédacteur du HTML et le relit pendant l'attente du barreau.
+        if [[ "$nom" == pytest-* && "$OUT/pytest/${nom#pytest-}/.progress.json" -nt "$OUT/rapport.html" ]]; then
+            rapport_live running
+        fi
         sleep 1; t=$((t+1))
     done
     wait "$pid" 2>/dev/null
@@ -281,19 +291,37 @@ mod_run_borne() {   # $1 = nom du barreau
 for m in "$TESTS"/modules/[0-9]*.sh; do
     nom="$(mod_nom "$m")"
     NOMS+=("$nom"); VERD[$nom]="NON-TESTE"; DET[$nom]=""
-done
-for m in "$TESTS"/modules/[0-9]*.sh; do
-    nom="$(mod_nom "$m")"
     # --restart ET --only : le demarrage est toujours joue, sinon la pile n'est
     # jamais relancee (le barreau « demarrage » ne figure pas dans la liste).
-    if [ -n "$ONLY" ] && ! liste_contient "$ONLY" "$nom" && ! { [ "$nom" = demarrage ] && [ "$RESTART" = 1 ]; }; then VERD[$nom]="SAUTE"; DET[$nom]="hors --only"; continue; fi
-    if liste_contient "$SKIP" "$nom"; then VERD[$nom]="SAUTE"; DET[$nom]="--skip"; continue; fi
+    if [ -n "$ONLY" ] && ! barreau_selectionne "$ONLY" "$nom" && ! { [ "$nom" = demarrage ] && [ "$RESTART" = 1 ]; }; then
+        VERD[$nom]="SAUTE"; DET[$nom]="hors --only"
+    elif barreau_selectionne "$SKIP" "$nom"; then
+        VERD[$nom]="SAUTE"; DET[$nom]="--skip"
+    fi
+done
+init_rc=0
+lib_init || init_rc=$?
+rapport_init
+if [ "$init_rc" != 0 ]; then
+    rapport_finaliser unavailable
+    exit "$init_rc"
+fi
+if [ -n "${BANC_CAMPAGNE_DIR:-}" ]; then
+    ln -sT -- "$OUT" "$BANC_CAMPAGNE_DIR/$MODE" || say "lien du rapport de campagne non créé"
+fi
+say "mode ${B}$MODE${Z}  VTY mobile $MOB_VTY  conf $MOB_CFG  journal $OUT"
+for m in "$TESTS"/modules/[0-9]*.sh; do
+    nom="$(mod_nom "$m")"
+    [ "${VERD[$nom]}" = SAUTE ] && continue
     MOD_CHAINE=0; MOD_OPTIONNEL=0; MOD_RELANCE_PILE=0; MOD_TIMEOUT=""
     unset -f mod_run mod_titre 2>/dev/null
     . "$m"
-    head_ "$nom  $(mod_titre 2>/dev/null)"
+    RAPPORT_TITRES[$nom]="$(mod_titre 2>/dev/null)"
+    head_ "$nom  ${RAPPORT_TITRES[$nom]}"
     if [ "$MOD_CHAINE" = 1 ] && [ "$CHAINE_OK" = 0 ] && [ "$CONTINUE" = 0 ]; then
-        verdict "$nom" SAUTE "barreau precedent en echec"; continue
+        verdict "$nom" SAUTE "barreau precedent en echec"
+        rapport_live running
+        continue
     fi
     # « PARFOIS CA FOIRE » : le defaut du banc est intermittent (banc-repro.sh
     # existe pour ca). Un barreau enchaine en echec est rejoue jusqu'a --essais
@@ -302,7 +330,9 @@ for m in "$TESTS"/modules/[0-9]*.sh; do
     # on la relance une fois (--relances) : un QEMU qui n'a pas synchronise ne
     # se rattrape pas en attendant plus.
     essai=1
+    RAPPORT_ACTIF="$nom"
     while :; do
+        rapport_live running
         mod_run_borne "$nom"
         [ "${VERD[$nom]}" = ECHEC ] || break
         if [ "$MOD_RELANCE_PILE" = 1 ] && [ "$RESTART" = 1 ] && [ "$RELANCES_FAITES" -lt "$RELANCES" ]; then
@@ -318,10 +348,20 @@ for m in "$TESTS"/modules/[0-9]*.sh; do
     # Un barreau optionnel (ms2, multi) ne rompt pas la chaine : son absence
     # n'empeche pas les suivants, son echec est un fait a part.
     if [ "${VERD[$nom]}" = ECHEC ] && [ "$MOD_OPTIONNEL" = 0 ]; then CHAINE_OK=0; fi
+    RAPPORT_ACTIF=""
+    rapport_live running
 done
 
+rapport_live collecting
 lib_collecte
 lib_verdict
+if rapport_pytest=$(python3 -B "$TESTS/pytest/banc_reporting.py" report "$OUT"); then
+    [ -z "$rapport_pytest" ] || say "rapport pytest : $rapport_pytest"
+else
+    say "echec de generation du rapport pytest (sorties brutes dans $OUT)"
+fi
+rapport_finaliser finished
+RAPPORT_DEBUT=""
 # Lance par la campagne (QMD_WORKER=0) : c'est elle qui deploie, une fois.
 qmd_worker_maj "$OUT"
 exit "$ECHECS"

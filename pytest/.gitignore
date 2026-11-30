@@ -9,6 +9,26 @@ pipeline_uml.dot
 pipeline_uml.png
 puppeteer.json
 
+# Les résultats sont des artefacts de run, pas des sources.
+/archives/
+test_results.*
+test_results_*/
+test_results_*.zip
+results.json
+report.md
+rapport.md
+rapport.qmd
+rapport.Rmd
+rapport.pdf
+rapport_final.qmd
+grafcet.html
+grafcet.md
+grafcet.mmd
+grafcet.svg
+sequence.mmd
+timeline.mmd
+log_timeline.csv
+
 # Injections de trames et captures (bancs de test).
 inj_*.txt
 *.pcap

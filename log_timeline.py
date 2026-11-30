@@ -19,16 +19,17 @@ Usage :
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 LOGS = {
-    "qemu":    "/root/qemu.log",
-    "bridge":  "/tmp/bridge.log",
-    "osmocon": "/tmp/osmocon.log",
-    "mobile":  "/tmp/mobile.log",
+    "qemu":    os.environ.get("CALYPSO_QEMU_LOG") or "/root/qemu.log",
+    "bridge":  os.environ.get("CALYPSO_PONT_LOG") or "/tmp/bridge.log",
+    "osmocon": os.environ.get("CALYPSO_OSMOCON_LOG") or "/tmp/osmocon.log",
+    "mobile":  os.environ.get("CALYPSO_MOBILE_LOG") or "/tmp/mobile.log",
 }
 TS_RE = re.compile(r'^(\d+\.\d+)\s+\+(\d+\.\d+)s\s+(.*)$')
 
