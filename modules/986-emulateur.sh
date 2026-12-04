@@ -32,7 +32,7 @@ emu_isa() {   # -> lignes « ISA ... » ; code 1 si regression
     [ -n "$env_dsp" ] || env_dsp="$(grep -E '^CALYPSO_' /etc/default/osmo-banc 2>/dev/null | tr '\n' ' ')"
     ( cd "$EMU_C54X" && make -s isa_test >/dev/null 2>&1 && env $env_dsp ./isa_test tools/isa_tests.txt 2>/dev/null ) > "$f"
     [ -s "$f" ] || { echo "ISA       suite non executable ($EMU_C54X/isa_test)"; return 0; }
-    total="$(grep -a "exemples" "$f" | tail -1)"
+    total="$(grep -a "exemples\|examples" "$f" | tail -1)"     # [2026-12-04] isa_test now prints English
     ref="$(grep -v '^#' "$EMU_REF" 2>/dev/null | sort -u)"
     nouveaux="$(awk '/^FAIL/{print $2}' "$f" | sort -u | comm -23 - <(printf '%s\n' "$ref"))"
     progres="$(comm -13 <(awk '/^FAIL/{print $2}' "$f" | sort -u) <(printf '%s\n' "$ref"))"
@@ -49,7 +49,17 @@ emu_isa() {   # -> lignes « ISA ... » ; code 1 si regression
 emu_bc() {   # rejeu de la capture avec la sonde BC -> lignes « BC ... » ; code 1 si divergences
     [ "${EMU_REJEU:-1}" = 0 ] && { echo "BC        rejeu saute (EMU_REJEU=0)"; return 0; }
     local cap=/dev/shm/calypso_rejeu_tch.bin copie="$OUT/emulateur-rejeu.bin" pid env_dsp sortie
-    [ -s "$cap" ] || { echo "BC        pas de capture de rejeu ($cap) : aucun canal dedie dans ce run ?"; return 0; }
+    if [ ! -s "$cap" ]; then
+        # [2026-12-04] say WHY there is nothing to compare: the capture is off by default (perf.sh,
+        # CALYPSO_REJEU_ENREG=0); banc-max.sh asks for it. Not tested is not « no divergence ».
+        pid="$(pgrep -f 'c54x_exe[^ ]* --arm' | head -1)"
+        if { tr '\0' '\n' < "/proc/${pid:-0}/environ"; } 2>/dev/null | grep -q '^CALYPSO_REJEU_ENREG=0'; then
+            echo "BC        NON TESTE : capture de rejeu coupee dans le DSP (CALYPSO_REJEU_ENREG=0, perf.sh)"
+        else
+            echo "BC        NON TESTE : pas de capture de rejeu ($cap) -- aucun canal dedie dans ce run ?"
+        fi
+        return 0
+    fi
     ( cd "$EMU_C54X" && make -s tools/rejeu_banc >/dev/null 2>&1 ) || { echo "BC        tools/rejeu_banc non construit"; return 0; }
     cp "$cap" "$copie" 2>/dev/null || return 0
     # memes drapeaux d'emulation que la pile vivante (CALYPSO_*, MONTANT_*, UL_RAW...)
@@ -76,7 +86,7 @@ emu_journaux() {   # -> lignes ; code 1 si anomalie codec
     local dsp qemu r=0 l
     dsp="$(log_de dsp)"; qemu="$(log_de qemu)"
     if [ -n "$dsp" ]; then
-        l="$(grep -a '\[chrono\]' "$dsp" | tail -1 | grep -oE 'pire trame [0-9.]+, DSP pire [0-9.]+, trames >5.54 ms [0-9]+/1000, DSP >4.62 ms [0-9]+/1000')"
+        l="$(grep -a '\[chrono\]' "$dsp" | tail -1 | grep -oE '(pire trame [0-9.]+, DSP pire [0-9.]+, trames|worst frame [0-9.]+, worst DSP [0-9.]+, frames) >5.54 ms [0-9]+/1000, DSP >4.62 ms [0-9]+/1000')"
         [ -n "$l" ] && echo "TEMPS     $l"
         # codec : fenetres [vsp] ou le micro porte du signal mais le haut-parleur reste au bruit d'arrondi
         local vsp; vsp="$(grep -a '\[vsp\] fn=' "$dsp")"
@@ -84,7 +94,9 @@ emu_journaux() {   # -> lignes ; code 1 si anomalie codec
             local n_ul n_mut
             n_ul="$(printf '%s\n' "$vsp" | awk '{for(i=1;i<=NF;i++) if($i=="UL") u=$(i+1); if (u+0 > 1000) n++} END{print n+0}')"
             n_mut="$(printf '%s\n' "$vsp" | awk '{for(i=1;i<=NF;i++){ if($i=="UL") u=$(i+1); if($i=="DL") d=$(i+1)}; if (u+0 > 1000 && d+0 < 400) n++} END{print n+0}')"
-            echo "CODEC     port voix : $(printf '%s\n' "$vsp" | tail -1 | grep -oE 'rint=[0-9]+.*' | cut -c1-110)"
+            # [2026-12-04] the last window is often AFTER the call (DL 0 then): the loudest one too
+            local dl_max; dl_max="$(printf '%s\n' "$vsp" | awk '{for(i=1;i<=NF;i++) if($i=="DL" && $(i+1)+0>m) m=$(i+1)+0} END{print m+0}')"
+            echo "CODEC     port voix : crete haut-parleur max $dl_max sur le run ; derniere fenetre : $(printf '%s\n' "$vsp" | tail -1 | grep -oE 'rint=[0-9]+.*' | cut -c1-90)"
             if [ "$n_ul" -gt 0 ] && [ "$n_mut" -ge "$n_ul" ]; then
                 echo "CODEC     decodeur de parole ROM SILENCIEUX : $n_mut fenetre(s) ou le micro a du signal (crete UL > 1000) et le haut-parleur reste < 400"
                 r=1
@@ -94,9 +106,9 @@ emu_journaux() {   # -> lignes ; code 1 si anomalie codec
         fi
     fi
     if [ -n "$qemu" ]; then
-        l="$(grep -a '^\[pdtch\] ' "$qemu" | grep -v perdu | tail -1)"
+        l="$(grep -a '^\[pdtch\] ' "$qemu" | grep -v "perdu\|lost" | tail -1)"
         if [ -n "$l" ]; then
-            local don ko; don="$(printf '%s' "$l" | grep -oE 'donnees=[0-9]+' | cut -d= -f2)"; ko="$(printf '%s' "$l" | grep -oE 'crc_ko=[0-9]+' | cut -d= -f2)"
+            local don ko; don="$(printf '%s' "$l" | grep -oE '(donnees|data)=[0-9]+' | cut -d= -f2)"; ko="$(printf '%s' "$l" | grep -oE 'crc_ko=[0-9]+' | cut -d= -f2)"
             if [ "$((don + ko))" -gt 0 ]; then
                 echo "PDTCH     blocs descendants CRC KO : $ko / $((don + ko)) ($((100 * ko / (don + ko))) %) -- sur coax, au-dela de quelques % c'est un chemin, pas du bruit"
             fi
@@ -123,6 +135,9 @@ mod_run() {
     if [ "${#pb[@]}" -gt 0 ]; then
         verdict emulateur ECHEC "anomalies : $(IFS=,; echo "${pb[*]}") -> emulateur.txt"
     else
-        verdict emulateur OK "$(grep -a '^ISA ' "$rapport" | head -1 | sed 's/^ISA *//') ; aucune divergence BC ; codec non en defaut -> emulateur.txt"
+        local bc="aucune divergence BC"
+        grep -q "^BC        NON TESTE" "$rapport" && bc="BC NON TESTE (pas de capture)"
+        grep -q "^BC        rejeu saute" "$rapport" && bc="BC NON TESTE (EMU_REJEU=0)"
+        verdict emulateur OK "$(grep -a '^ISA ' "$rapport" | head -1 | sed 's/^ISA *//') ; $bc ; codec non en defaut -> emulateur.txt"
     fi
 }

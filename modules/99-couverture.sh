@@ -70,21 +70,21 @@ liberation radio cote mobile;mobile;mobile;new state dedicated -> release pendin
 T
 }
 tableau_dsp() { cat <<'T'
-API RAM partagee ARM <-> DSP;qosmo + c54x_exe;qemu;pont DSP : API RAM partagee;;
-tache FB postee par l'ARM;firmware (layer1);dsp;tache FB postee par l'ARM;;
+API RAM partagee ARM <-> DSP;qosmo + c54x_exe;qemu;pont DSP : API RAM partagee\|DSP bridge: shared API RAM;;
+tache FB postee par l'ARM;firmware (layer1);dsp;tache FB postee par l'ARM\|FB task posted by the ARM;;
 FB (FCCH) detection;ROM TI dans c54x_exe (d_fb_det);dsp;\[jalon\] fn=[0-9]* d_fb_det=1;;
-tache SB postee par l'ARM;firmware;dsp;tache SB postee par l'ARM;;fenetre SB rarement armee (README)
+tache SB postee par l'ARM;firmware;dsp;tache SB postee par l'ARM\|SB task posted by the ARM;;fenetre SB rarement armee (README)
 SB (SCH) decodage, BSIC;ROM TI (a_sch);dsp;SB PLAUSIBLE;a_sch *: jamais ecrit;
 BCCH SI1/2/4 decodes;ROM TI (decodage canal) -> firmware -> mobile;mobile;New SYSTEM INFORMATION [124];;
 SACCH SI5/6 (canal dedie);ROM TI -> mobile;mobile;New SYSTEM INFORMATION [56];;
 RACH montant;firmware -> DSP (d_rach) -> montant.c -> pont;dsp;\[montant\] RACH ra=;LOS during RACH request;
 IMMEDIATE ASSIGNMENT;pont (AGCH) -> DSP;pont;IMMEDIATE ASSIGNMENT;IMMEDIATE ASSIGNMENT REJECT;
-canal dedie SDCCH : BSP;ROM TI suit la tache du firmware;dsp;\[montant\] canal dedie .*SDCCH;;
+canal dedie SDCCH : BSP;ROM TI suit la tache du firmware;dsp;\[montant\] canal dedie .*SDCCH\|\[montant\] dedicated channel .*SDCCH;;
 SDCCH descendant;ROM TI (decodage canal);pont;SDCCH8\|CCCH+SDCCH4;;README : blocs jetes sur SDCCH/8 (suspect)
 SDCCH montant;firmware -> montant.c (a_cu);dsp;\[montant\] SDCCH UL;;
 authentification;MSC <-> SIM emulee (QEMU);mobile;AUTHENTICATION REQUEST;;
 chiffrement A5 : Kc vers le DSP;firmware -> API RAM (a_kc);dsp;\[a5-arm\];;
-chiffrement A5 : coprocesseur;calypso_a5.c dans c54x_exe;dsp;\[montant\] chiffrement A5/;;CALYPSO_A5=0 le coupe
+chiffrement A5 : coprocesseur;calypso_a5.c dans c54x_exe;pont;A5 ul rom=[1-9];;CALYPSO_A5=0 le coupe
 chiffrement A5 : confirme par la BTS;pont;pont;chiffrement descendant confirme par la BTS;Kc lache (CHANNEL RELEASE sans liberation;
 CIPHERING MODE COMPLETE;mobile;mobile;CIPHERING MODE COMPLETE;;
 LOCATION UPDATING ACCEPT;mobile <-> MSC;mobile;LOCATION UPDATING ACCEPT;LOCATION UPDATING REJECT;
@@ -93,7 +93,7 @@ SMS (SM-CP/RP);mobile <-> MSC;mobile;MMSMS_EST_REQ\|MMSMS_DATA_REQ;MNSMS-ERROR-I
 appel : SETUP / PROCEEDING;mobile <-> MSC;mobile;received CALL PROCEEDING;;
 appel : ALERTING / CONNECT;mobile <-> MSC;mobile;received CONNECT;;
 ASSIGNMENT COMMAND (TCH);pont annonce au DSP;pont;ASSIGNMENT COMMAND : TCH;ASSIGNMENT FAILURE sur le SDCCH;
-bascule BSP -> TCH;ROM TI suit la tache TCHT/TCHA du firmware;dsp;\[montant\] TCH : le firmware poste la tache;;
+bascule BSP -> TCH;ROM TI suit la tache TCHT/TCHA du firmware;dsp;\[montant\] TCH : le firmware poste la tache\|\[montant\] TCH: the firmware posts task;;
 ASSIGNMENT COMPLETE;mobile -> pont;mobile;ASSIGNMENT COMPLETE (cause;ASSIGNMENT FAILURE;le pont ne suffixe pas sa ligne FACCH (uplink.py:275), preuve lue chez le mobile
 TCH/F descendant : decodage canal;ROM TI (Viterbi);dsp;\[a_dd\];;
 TCH/F descendant : qualite (B_BFI);ROM TI;dsp;\[a_dd\].*BFI=0;bfi=[1-9];B_BFI juste depuis qosmo a19dde59 (MVKD/MVDK sous RPT) : restent les trames vraiment mauvaises (c214) et les vols FACCH (8084), masquees par layer1.highram_patched
@@ -101,7 +101,7 @@ FACCH montant;firmware -> montant.c;dsp;\[montant\] FACCH UL;FACCH montante ECAR
 SACCH montant en TCH;firmware -> montant.c;dsp;\[montant\] SACCH UL;Radio link lost signal\|LOS during dedicated;README : correctif MVKD/MVDK, point ouvert n°2
 garde MVKD/MVDK;qosmo c54x_exec.c;qemu;;\[garde-3d89\];une ligne = la garde a joue
 parole montante;ROM : bursts TCH bruts (PONT_UL_RAW_TCH=1), sinon hote montant.c -> pont tch_fr_encode;pont;TCH ul rom F=[0-9]* S=[0-9]* P=[1-9]\|hote F=[0-9]* S=[0-9]* P=[1-9];;[2026-10-18] preuve = compteur P (trames de parole) des STATS du pont, chemin ROM ou hote ; l ancien motif « [montant] parole UL » n existe que sur le chemin hote
-vocodage;GAPK du mobile (FR) sur les trames TI de la ROM (io-tch-format ti);mobile;format/ti-fr;;[2026-10-15] preuve = chaine GAPK preparee dans le journal du mobile (avant : 3 lignes fixes de la conf) ; attendu absent quand la ROM vocode elle-meme (lignes [vsp]) @absent_si=dsp:\[vsp\] fn=[0-9]* sur 1000 trames : rint=[1-9]@
+vocodage;GAPK du mobile (FR) sur les trames TI de la ROM (io-tch-format ti);mobile;format/ti-fr;;[2026-10-15] preuve = chaine GAPK preparee dans le journal du mobile (avant : 3 lignes fixes de la conf) ; attendu absent quand la ROM vocode elle-meme (lignes [vsp]) @absent_si=dsp:\[vsp\] fn=[0-9]* \(sur 1000 trames :\|over 1000 frames:\) rint=[1-9]@
 saut de frequence;pont : NON GERE;pont;;saut de frequence : TCH non arme;hors de ce montage
 marge temps reel DSP;c54x_exe [chrono];dsp;\[chrono\];pire trame [0-9]\{3,\}\.\|DSP >4.62 ms [1-9];README : 4.3-4.6 ms de travail pour 4.62 ms ; [2026-10-18] symptome = trames DSP hors budget 4.62 ms, ou blocage >= 100 ms (l1_sync « GO envoye quand meme »)
 CHANNEL RELEASE;pont;pont;CHANNEL RELEASE;CHANNEL RELEASE sans liberation du mobile;
@@ -134,7 +134,7 @@ chemin_dsp() { cat <<'T'
 FB : detection;ROM (d_fb_det);dsp;d_fb_det=1;;
 SB/SCH : decodage, BSIC;ROM (a_sch) sinon SB en conserve;dsp;CRC_OK;\[can-sb\];conserve = hacks CAN_* (pont.c)
 descendant : BCCH/CCCH/SDCCH/SACCH;ROM (a_cd lu par le firmware);dsp;\[a_cd\];;SACCH/8 souvent FIRE KO (rapport 2026-10-03)
-descendant : IMMEDIATE ASSIGNMENT;ROM : reference identique a last_rach (RACH de la ROM a son fn) sinon retouche hote (qosmo calypso_trx.c);qemu;identique a last_rach;-> [0-9]*/[0-9]*/[0-9]* (last_rach;[2026-10-15] motifs des deux chemins (avant : seul l hote etait compte)
+descendant : IMMEDIATE ASSIGNMENT;ROM : reference identique a last_rach (RACH de la ROM a son fn) sinon retouche hote (qosmo calypso_trx.c);qemu;identique a last_rach\|same as last_rach;-> [0-9]*/[0-9]*/[0-9]* (last_rach;[2026-10-15] motifs des deux chemins (avant : seul l hote etait compte)
 descendant : FACCH/F;ROM (a_fd);dsp;\[a_fd\];;
 descendant : TCH/F parole;ROM (a_dd, Viterbi, lu tel quel par le firmware);dsp;\[a_dd\];;B_BFI juste (qosmo a19dde59), trames B_BFI masquees par layer1.highram_patched ; trames c200 identiques a la reference (2023/2025, 2026-10-03)
 descendant : A5;ROM + coprocesseur A5 modelise (calypso_a5.c);dsp;\[a5\] .*A5/;;le pont ne dechiffre pas (PONT_DSP_DECHIFFRE=0)
@@ -144,8 +144,8 @@ montant : A5;ROM : bursts NB marques chiffres par le coprocesseur A5 (calypso_a5
 montant : FACCH/F;ROM avec PONT_UL_RAW_TCH=1 + CALYPSO_C54X_BCTC_NORM=1 (sinon hote : montant.c a_fu -> pont TchScheduler);pont;=TCH ul rom F=;=TCH ul rom F=[0-9]* S=[0-9]* P=[0-9]* jete F=[0-9]* S=[0-9]* P=[0-9]* hote F=;F = stealing flag leve (bits 60/87) ; bursts ROM ecartes : TCH ul ... jete F=
 montant : SACCH en TCH;ROM avec PONT_UL_RAW_TCH=1 (sinon hote : pont gsm.xcch_encode);pont;=TCH ul rom F=[0-9]* S=;=TCH ul rom F=[0-9]* S=[0-9]* P=[0-9]* jete F=[0-9]* S=[0-9]* P=[0-9]* hote F=[0-9]* S=;S = fn%26 12/25 ; bursts ROM ecartes : TCH ul ... jete S=
 montant : TCH/F parole;ROM avec PONT_UL_RAW_TCH=1 + CALYPSO_C54X_BCTC_NORM=1 + CALYPSO_NORM_TC=0 (sinon hote : montant.c TI -> FR -> pont tch_fr_encode);pont;=TCH ul rom F=[0-9]* S=[0-9]* P=;=TCH ul rom F=[0-9]* S=[0-9]* P=[0-9]* jete F=[0-9]* S=[0-9]* P=[0-9]* hote F=[0-9]* S=[0-9]* P=;P = ni SACCH ni stealing flag ; [2026-10-15] marqueur de trame de parole PROM0 0x90a0 (BC apres NORM) : sans BCTC_NORM la ROM n emet pas la parole
-vocodage : port voix ROM (VSP);ROM : codec FR de la ROM, PCM par le port serie SP0 (IT 20, ISR 0xc14a) -- calypso_vsp.c, CALYPSO_VSP=1 + BANC_VOCODEUR=rom (mobile en l1phy);dsp;\[vsp\] fn=[0-9]* sur 1000 trames : rint=[1-9];;[2026-10-15] une ligne [vsp] par 1000 trames avec des IT voix servies ; la ligne GAPK ci-dessous doit alors rester a 0
-vocodage;hote : GAPK du mobile (trames TI de la ROM);mobile;;chain 'source/alsa -> codec/fr;[2026-10-15] une ligne par session TCH parole (chaine de capture GAPK) ; 0 sans appel ; attendu absent quand la ROM vocode (lignes [vsp]) @absent_si=dsp:\[vsp\] fn=[0-9]* sur 1000 trames : rint=[1-9]@
+vocodage : port voix ROM (VSP);ROM : codec FR de la ROM, PCM par le port serie SP0 (IT 20, ISR 0xc14a) -- calypso_vsp.c, CALYPSO_VSP=1 + BANC_VOCODEUR=rom (mobile en l1phy);dsp;\[vsp\] fn=[0-9]* \(sur 1000 trames :\|over 1000 frames:\) rint=[1-9];;[2026-10-15] une ligne [vsp] par 1000 trames avec des IT voix servies ; la ligne GAPK ci-dessous doit alors rester a 0
+vocodage;hote : GAPK du mobile (trames TI de la ROM);mobile;;chain 'source/alsa -> codec/fr;[2026-10-15] une ligne par session TCH parole (chaine de capture GAPK) ; 0 sans appel ; attendu absent quand la ROM vocode (lignes [vsp]) @absent_si=dsp:\[vsp\] fn=[0-9]* \(sur 1000 trames :\|over 1000 frames:\) rint=[1-9]@
 GPRS descendant : PDTCH CS-1;ROM (tache ALLC, a_cd lu par le firmware -> l1gprs_fw, L1CTL 0x23) - aucun decodeur PDTCH cote hote;modem;Attach success\|Adding address .* to dev tun_modem;;[2026-10-15] journal du modem du barreau data (data-modem.log) ; NON OBSERVE sans le test data. L IMM ASS du CCCH peut etre retouche par qosmo (MONTANT_REQREF)
 GPRS montant : PDTCH CS-1;ROM : bursts NB de la ROM pendant que le pont croit le PDCH actif (calypso_tx_rom, PONT_UL_RAW=1);pont;=AIR rom rach=[0-9]* xcch=[0-9]* pdch=;;TS6/TS7 = PDCH de la BTS 0 ; compteur borne par dedicated.pdch() (efface au DCCH_RELEASED)
 T

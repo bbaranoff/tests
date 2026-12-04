@@ -60,6 +60,10 @@ mod_run() {
           done < /etc/default/osmo-banc
       fi
       echo "firmware : ${FIRMWARE_ELF:-defaut de run.sh}"
+      # [2026-12-04] the TCH replay capture for the « emulateur » step (BC replay): perf.sh turns
+      # it off by default (CALYPSO_REJEU_ENREG=0); a test campaign is a diagnosis. EMU_REJEU=0 or
+      # CALYPSO_REJEU_ENREG=0 in the environment keep it off.
+      [ "${EMU_REJEU:-1}" = 0 ] || export CALYPSO_REJEU_ENREG="${CALYPSO_REJEU_ENREG:-1}"
       CALYPSO_NO_ATTACH=1 exec setsid ./start-native.sh "${START_OPT[@]}" ) >"$OUT/start.log" 2>&1 &
     # On attend que le coeur ecoute avant de mesurer : sinon « coeur » tomberait
     # sur un demon qui n'a simplement pas encore lu sa conf.

@@ -7,6 +7,5 @@
 #   27  BCD BOV : SPRU172C « affects OVB if BOV is chosen » -- l'emulateur efface OVB, le vecteur le garde.
 #   53  DSADT *AR3-, C16=1 : C attendu 1 alors que la moitie haute emprunte (C=0 par la regle SUB).
 #   188 SFTA B,+5 : C attendu 1 alors que src(39-SHIFT) = bit 34 = 0 pour B = 80AA001234.
-27
-53
-188
+# [2026-12-04] vide : 210/210 (27, 53, 188 sont des errata SPRU172C notes dans isa_tests.txt ;
+# le coeur a les defauts du banc, qosmo cd47547a). Un numero ajoute ici = un echec connu.

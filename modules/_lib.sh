@@ -27,7 +27,13 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
     G=$'\e[32m'; R=$'\e[31m'; Y=$'\e[33m'; D=$'\e[2m'; B=$'\e[1m'; Z=$'\e[0m'
 else G=""; R=""; Y=""; D=""; B=""; Z=""; fi
 say()   { printf '  %s\n' "$*"; }
-head_() { printf '\n%s== %s ==%s\n' "$B" "$*" "$Z"; }
+# [2026-12-04] THE SCREEN: a title rule per step, a mark per verdict (✔ ✘ ·), a closing summary. The
+# files the reports read (verdict.txt...) keep their plain format: only the terminal is dressed.
+LARGEUR="$( { [ -t 1 ] && tput cols; } 2>/dev/null || echo 100)"; [ "${LARGEUR:-0}" -ge 60 ] 2>/dev/null || LARGEUR=100
+[ "$LARGEUR" -gt 140 ] && LARGEUR=140
+regle() { local n=$(( LARGEUR - ${#1} - 6 )); [ "$n" -lt 3 ] && n=3; printf '%*s' "$n" '' | sed 's/ /─/g'; }
+head_() { printf '\n%s━━ %s %s%s%s\n' "$B" "$*" "$D" "$(regle "$*")" "$Z"; }
+marque() { case "$1" in OK) printf '%s✔%s' "$G" "$Z" ;; ECHEC) printf '%s✘%s' "$R" "$Z" ;; *) printf '%s·%s' "$D" "$Z" ;; esac; }
 mod_nom() { basename "$1" .sh | sed 's/^[0-9]*-//'; }
 liste_contient() { case ",$1," in *",$2,"*) return 0 ;; esac; return 1; }
 barreau_selectionne() {
@@ -237,7 +243,7 @@ attendre_service() {   # [$1 = delai max en s]
 verdict() {   # $1 barreau, $2 OK|ECHEC|SAUTE, $3 detail
     VERD[$1]="$2"; DET[$1]="${3:-}"
     local c="$G"; [ "$2" = ECHEC ] && c="$R"; [ "$2" = SAUTE ] && c="$D"
-    printf '  %-9s %s%-6s%s %s\n' "$1" "$c" "$2" "$Z" "${3:-}"
+    printf '  %s %s%-16s%s %s%-6s%s %s\n' "$(marque "$2")" "$B" "$1" "$Z" "$c" "$2" "$Z" "${3:-}"
 }
 
 # ── Le mode ─────────────────────────────────────────────────────────────────
@@ -331,28 +337,51 @@ lib_collecte() {
 }
 
 lib_verdict() {
-    head_ "ECHELLE — mode $MODE$([ "$MULTI" = 1 ] && echo ' + multi-operateur')"
-    local n=0 max=0 nom v c ok=0 sau=0 sautes=""
+    local n=0 max=0 nom v c ok=0 sau=0 sautes="" ligne largeur_det
     ECHECS=0
+    for nom in "${NOMS[@]}"; do
+        n=$((n+1)); v="${VERD[$nom]}"
+        [ "$v" = OK ] && { max=$n; ok=$((ok+1)); }
+        [ "$v" = ECHEC ] && ECHECS=$((ECHECS+1))
+        { [ "$v" = SAUTE ] || [ "$v" = NON-TESTE ]; } && { sau=$((sau+1)); sautes="$sautes $nom"; }
+    done
+    # 1. verdict.txt, PLAIN (rapport.py, tout-en-un.py and the live report parse it): one line per
+    # step, then « ELEMENT MAX » = the highest step OK. It does not say everything below ran:
+    # executed / skipped are on the same line.
     {
+        n=0
         for nom in "${NOMS[@]}"; do
-            n=$((n+1)); v="${VERD[$nom]}"
-            [ "$v" = OK ] && { max=$n; ok=$((ok+1)); }
-            [ "$v" = ECHEC ] && ECHECS=$((ECHECS+1))
-            { [ "$v" = SAUTE ] || [ "$v" = NON-TESTE ]; } && { sau=$((sau+1)); sautes="$sautes $nom"; }
-            c="$G"; [ "$v" = ECHEC ] && c="$R"; { [ "$v" = SAUTE ] || [ "$v" = NON-TESTE ]; } && c="$D"
-            printf '  %2d %-16s %s%-9s%s %s\n' "$n" "$nom" "$c" "$v" "$Z" "${DET[$nom]}"
+            n=$((n+1)); printf '  %2d %-16s %-9s %s\n' "$n" "$nom" "${VERD[$nom]}" "${DET[$nom]}"
         done
-        # ELEMENT MAX = le plus haut barreau OK. Il ne dit pas que tout ce qui est
-        # en dessous a tourne : les barreaux sautes ne sont pas des reussites, on
-        # donne donc executes / sautes sur la meme ligne (lue telle quelle par
-        # tout-en-un.py ; rapport.py ne lit que le debut, inchange).
-        printf '\n  %sELEMENT MAX : %d/%d%s  (%s)  mode %s  echecs %d  —  executes %d/%d OK, %d saute(s)%s\n' \
-            "$B" "$max" "${#NOMS[@]}" "$Z" "${NOMS[$((max>0 ? max-1 : 0))]}" "$MODE" "$ECHECS" \
+        printf '\n  ELEMENT MAX : %d/%d  (%s)  mode %s  echecs %d  —  executes %d/%d OK, %d saute(s)%s\n' \
+            "$max" "${#NOMS[@]}" "${NOMS[$((max>0 ? max-1 : 0))]}" "$MODE" "$ECHECS" \
             "$ok" "$((ok+ECHECS))" "$sau" "${sautes:+ :$sautes}"
     } > "$OUT/verdict.txt" || return 1
-    cat "$OUT/verdict.txt"
-    say "details dans $OUT"
+    # 2. the screen: the ladder, one mark per step, then the summary
+    head_ "ECHELLE — mode $MODE$([ "$MULTI" = 1 ] && echo ' + multi-operateur')"
+    largeur_det=$(( LARGEUR - 32 )); [ "$largeur_det" -lt 30 ] && largeur_det=30
+    n=0
+    for nom in "${NOMS[@]}"; do
+        n=$((n+1)); v="${VERD[$nom]}"
+        c="$G"; [ "$v" = ECHEC ] && c="$R"; { [ "$v" = SAUTE ] || [ "$v" = NON-TESTE ]; } && c="$D"
+        ligne="${DET[$nom]}"; [ "${#ligne}" -gt "$largeur_det" ] && ligne="${ligne:0:$((largeur_det-1))}…"
+        printf '  %s %s%2d%s %s%-16s%s %s%-9s%s %s%s%s\n' "$(marque "$v")" "$D" "$n" "$Z" "$B" "$nom" "$Z" "$c" "$v" "$Z" \
+            "$([ "$c" = "$D" ] && printf '%s' "$D")" "$ligne" "$Z"
+    done
+    local bilan_c="$G" titre="TOUT EST VERT"
+    [ "$ECHECS" -gt 0 ] && { bilan_c="$R"; titre="$ECHECS ECHEC(S)"; }
+    local voix couv
+    voix="$(printf '%s' "${DET[voix]:-}" | grep -oE '\(\+[0-9.]+ dB\)|latence [0-9.]+s' | tr '\n' ' ' | sed 's/ $//')"
+    couv="$(printf '%s' "${DET[couverture]:-}" | sed 's/ ->.*//')"
+    printf '\n  %s╭─ %s %s%s\n' "$bilan_c" "$titre" "$(regle "$titre")" "$Z"
+    printf '  %s│%s  executes  %s%d/%d OK%s   echecs %s%d%s   non executes %s%d%s%s\n' "$bilan_c" "$Z" "$B" "$ok" "$((ok+ECHECS))" "$Z" \
+        "$([ "$ECHECS" -gt 0 ] && echo "$R" || echo "$B")" "$ECHECS" "$Z" "$D" "$sau" "${sautes:+ (options :$sautes)}" "$Z"
+    printf '  %s│%s  mode      %s   barreau le plus haut reussi : %s (%d/%d)\n' "$bilan_c" "$Z" "$MODE" \
+        "${NOMS[$((max>0 ? max-1 : 0))]}" "$max" "${#NOMS[@]}"
+    [ -n "$voix" ] && printf '  %s│%s  voix      %s\n' "$bilan_c" "$Z" "$voix"
+    [ -n "$couv" ] && printf '  %s│%s  couverture %s\n' "$bilan_c" "$Z" "$couv"
+    printf '  %s│%s  dossier   %s\n' "$bilan_c" "$Z" "$OUT"
+    printf '  %s╰%s%s\n' "$bilan_c" "$(regle "")──" "$Z"
 }
 
 # ── pytest : une famille = un barreau ───────────────────────────────────────
@@ -374,6 +403,11 @@ pytest_famille() {   # $1 = famille (infra...), $2 = expression -m, [$3 = repert
         py=""
     done
     [ -n "$py" ] || { verdict "pytest-$fam" SAUTE "pytest absent du venv /root/.env et de /usr/bin/python3 (apt install python3-pytest)"; return; }
+    # [2026-12-04] no test file at all = pytest exits 5 (« no tests collected ») and the report
+    # read « bilan illisible ». Say it plainly: there is nothing to run, it is not a failure.
+    if [ -z "$(find "$TESTS/pytest/$rep" -name 'test_*.py' -not -path '*/legacy/*' -print -quit 2>/dev/null)" ] && [ "$rep" != legacy ]; then
+        verdict "pytest-$fam" SAUTE "aucun fichier test_*.py dans $TESTS/pytest (suite a ecrire)"; return
+    fi
     mon="$(ls -t /run/user/*/osmo-nitb/qemu-monitor.sock 2>/dev/null | head -1)"
     if [ "$rep" = legacy ]; then
         for lien in "/root/qemu.log:$(log_de qemu)" "/tmp/qemu.log:$(log_de qemu)" "/tmp/bridge.log:$(log_de pont)" \
