@@ -8,7 +8,7 @@ mod_titre() { echo "pile $MODE, no attach$([ "$MULTI" = 1 ] && echo ' + multi-op
 # (start-native.sh, note du 2026-09-22). On arrete donc les DEUX montages, on
 # attend que leurs processus aient disparu, et on tue ce qui reste.
 # [2026-10-26] + transceiver (Calypso TRX du mode bts), rvinterf (Magnetite), pont/air.py (instance 2).
-CHAINE_RE='qemu-system-arm|osmocon|c54x_exe[^ ]* --arm|pont/pont|pont_dsp|pont/air|trxcon|fake_trx|transceiver|rvinterf|(^|/)mobile( |$)'
+CHAINE_RE='qemu-system-arm|osmocon|qosmocon|dspcon|c54x_exe[^ ]* --arm|pont/pont|pont_dsp|pont/air|trxcon|fake_trx|transceiver|rvinterf|(^|/)mobile( |$)'
 arret_complet() {
     # Les conteneurs op2/op3 et le hub ne sont touches QUE si --multi est passe :
     # sans lui, ce lanceur ne connait pas le multi-operateur.
@@ -17,7 +17,9 @@ arret_complet() {
     # sans rien faire. --stop, --align et le lancement ne laissaient que ce bruit, op2/op3
     # ne montaient jamais et les barreaux ss7/multi echouaient derriere.
     [ "$MULTI" = 1 ] && ( cd "$REPO" && OSMO_NO_TERM=1 OSMO_NO_ATTACH=1 ./launch/start-multi.sh --stop ) >"$OUT/stop-multi.log" 2>&1
-    ( cd "$REPO" && CALYPSO_NO_ATTACH=1 ./start-native.sh --stop ) >"$OUT/stop.log" 2>&1
+    # [2026-12-09] osmo-all (dspcon + qosmocon + mobile dans tmux, osmocom, interface, pbx)
+    command -v osmo-all >/dev/null && osmo-all stop >"$OUT/stop.log" 2>&1
+    [ -x "$REPO/start-native.sh" ] && ( cd "$REPO" && CALYPSO_NO_ATTACH=1 ./start-native.sh --stop ) >>"$OUT/stop.log" 2>&1
     [ -x /opt/GSM/c54x_exe/run.sh ] && ( cd /opt/GSM/c54x_exe && MODE=dsp ./run.sh --stop ) >>"$OUT/stop.log" 2>&1
     # [2026-10-26] l'instance 2 (mode bts : Magnetite par l'air) a son propre RUNDIR et ses pid.
     [ -x /opt/GSM/c54x_exe/run.sh ] && [ -d /tmp/c54x-pont2 ] && ( cd /opt/GSM/c54x_exe && INSTANCE=2 MODE=dsp ./run.sh --stop ) >>"$OUT/stop.log" 2>&1
@@ -48,6 +50,12 @@ mod_run() {
         say "start-multi.sh --align : identite du natif avant son demarrage"
         ( cd "$REPO" && OSMO_NO_TERM=1 ./launch/start-multi.sh --align ) >"$OUT/align-multi.log" 2>&1
     fi
+    if [ "$MODE" = dsp ]; then
+        # [2026-12-09] la pile DSP se lance par osmo-all (start-native.sh n'existe plus) :
+        # interface, osmocom, pbx, puis dspcon, qosmocon et mobile dans la session tmux osmo-all.
+        say "osmo-all ${START_OPT[*]}, sans attache"
+        ( exec setsid osmo-all "${START_OPT[@]}" ) >"$OUT/start.log" 2>&1 &
+    else
     say "start-native.sh ${START_OPT[*]}, detache (CALYPSO_NO_ATTACH=1)"
     # Meme environnement que osmo-banc.service (EnvironmentFile=/etc/default/osmo-banc) :
     # firmware GPRS, profil ROM max, RT_CPUS. Sans lui, --restart repartait sur
@@ -65,6 +73,7 @@ mod_run() {
       # CALYPSO_REJEU_ENREG=0 in the environment keep it off.
       [ "${EMU_REJEU:-1}" = 0 ] || export CALYPSO_REJEU_ENREG="${CALYPSO_REJEU_ENREG:-1}"
       CALYPSO_NO_ATTACH=1 exec setsid ./start-native.sh "${START_OPT[@]}" ) >"$OUT/start.log" 2>&1 &
+    fi
     # On attend que le coeur ecoute avant de mesurer : sinon « coeur » tomberait
     # sur un demon qui n'a simplement pas encore lu sa conf.
     local i
@@ -74,7 +83,7 @@ mod_run() {
     fi
     say "coeur joignable apres ${i}s ; 20 s de plus pour la couche 1"; sleep 20
     if [ "$MULTI" != 1 ]; then
-        verdict demarrage OK "arret complet, puis start-native.sh ${START_OPT[*]} : coeur en ${i}s"; return
+        verdict demarrage OK "arret complet, puis $([ "$MODE" = dsp ] && echo osmo-all || echo start-native.sh) ${START_OPT[*]} : coeur en ${i}s"; return
     fi
     # ── --multi : les conteneurs op2/op3 et le hub inter-STP, SEULEMENT ici ──
     # start-multi.sh raccorde l'op 1 natif (deja debout) et lance le reste par

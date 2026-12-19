@@ -9,14 +9,20 @@ mod_titre() { echo "global_check, call-diag, audio-diag"; }
 #   sortie sans couleur — pas le caractere seul, que leurs listes de process
 #   (pgrep -fa) peuvent recopier depuis n'importe quelle ligne de commande.
 mod_run() {
-    local ko="" n
-    ( cd "$REPO" && NO_COLOR=1 timeout --foreground 300 ./checks/global_check.sh --quick --native --op=1 ) > "$OUT/existant-global_check.txt" 2>&1
-    n=$?; [ "$n" = 0 ] || ko="$ko global_check($n echecs)"
+    local ko="" n absents=""
+    if [ -x "$REPO/checks/global_check.sh" ]; then
+        ( cd "$REPO" && NO_COLOR=1 timeout --foreground 300 ./checks/global_check.sh --quick --native --op=1 ) > "$OUT/existant-global_check.txt" 2>&1
+        n=$?; [ "$n" = 0 ] || ko="$ko global_check($n echecs)"
+    else
+        absents="$absents checks/global_check.sh"; echo "absent : $REPO/checks/global_check.sh" > "$OUT/existant-global_check.txt"
+    fi
     for s in call-diag audio-diag; do
+        [ -f "$REPO/scripts/$s.sh" ] || { absents="$absents scripts/$s.sh"; continue; }
         ( cd "$REPO" && timeout --foreground 120 bash "scripts/$s.sh" ) 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$OUT/existant-$s.txt"
         n="$(grep -c '^  ✗ ' "$OUT/existant-$s.txt")"
         [ "$n" = 0 ] || ko="$ko $s($n ✗)"
     done
-    [ -z "$ko" ] && verdict checks-existants OK "global_check, call-diag, audio-diag sans echec" \
-                 || verdict checks-existants ECHEC "$ko (existant-*.txt)"
+    if [ -n "$ko" ]; then verdict checks-existants ECHEC "$ko (existant-*.txt)${absents:+ ; non joues, absents de $REPO :$absents}"
+    elif [ -n "$absents" ]; then verdict checks-existants SAUTE "non joues, absents de $REPO :$absents ; les autres sans echec"
+    else verdict checks-existants OK "global_check, call-diag, audio-diag sans echec"; fi
 }

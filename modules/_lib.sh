@@ -1,7 +1,7 @@
 #!/bin/bash
 # _lib.sh — ce que tous les barreaux partagent : le mode, la VTY, les
 # compteurs, le tableau. Charge par banc-max.sh, jamais lance seul.
-REPO="${OSMO_REPO:-/opt/GSM/osmo-operator}"
+REPO="${OSMO_REPO:-/opt/GSM/operator}"   # [2026-12-09] osmo-operator -> operator (osmo-all, osmocom, pbx)
 MODE="${MODE:-}"; RESTART=0; MULTI=0; LEGACY=0; CONTINUE=0; STOP_AFTER=0; REBUILD=0; LTE=0; MS2=0; DATA=0
 # [2026-10-26] Magnetite (modes bts, bts-classique, ms-magnetite) : le telephone est le vrai firmware TI,
 # sans VTY mobile. MOB_CLAVIER=1 bascule les barreaux sur le clavier (socket de calypso_armio.c) et sur
@@ -15,7 +15,11 @@ MS2_VTY=4248; MSC_VTY=4254
 # et l'uid est celui de la SESSION (1001 sur ce poste), pas root. On prend le
 # plus recent des dossiers qui existent.
 LOGDIR="$(ls -dt /run/user/*/osmo-nitb/logs 2>/dev/null | head -1)"; : "${LOGDIR:=/run/user/0/osmo-nitb/logs}"
-DSPDIR=/tmp/c54x-pont                 # journaux du montage dsp (c54x_exe/run.sh)
+DSPDIR=/tmp/c54x-pont                 # journaux du montage dsp (c54x_exe/run.sh) ; osmo-all : /tmp/osmo-all
+OSMO_ALL_LOGS="${OSMO_ALL_LOGS:-/tmp/osmo-all}"
+# [2026-12-09] le centre de messages est le module osmo-banc-sms (/opt/GSM/sms) : smsc-start.sh,
+# send-mt-sms.sh. Repli sur l'ancien arbre $REPO/scripts s'il n'est pas installe.
+SMS_DIR="${SMS_DIR:-/opt/GSM/sms}"; [ -d "$SMS_DIR/scripts" ] || SMS_DIR="$REPO"   # osmo-all : dspcon.log, qosmocon.log, mobile.log
 PONT_LOG=/dev/shm/pont.log            # le pont, dans les deux montages
 SMS_TXT=/root/.osmocom/bb/sms.txt
 NOMS=(); declare -A VERD DET; CHAINE_OK=1; ECHECS=0
@@ -266,8 +270,11 @@ lib_init() {
     case "$MODE" in
         grgsm) MOB_VTY=4247; MOB_CFG=/root/.osmocom/bb/mobile.cfg; START_OPT=(--grgsm)
                L1_REQ=(qemu-system-arm osmocon); L1_INFO=("pont/pont.py" grgsm_exe fake_trx trxcon) ;;
-        dsp)   MOB_VTY=4247; MOB_CFG=/opt/GSM/c54x_exe/mobile_pont.cfg; START_OPT=(--dsp)
-               L1_REQ=("c54x_exe[^ ]* --arm" qemu-system-arm osmocon); L1_INFO=(pont_dsp.py)
+        dsp)   # [2026-12-09] montage osmo-all : interface, osmocom, dspcon (c54x_exe --arm sur la ROM),
+               # qosmocon (QEMU + romload + socket L2, plus d'osmocon), mobile -c ~/.osmocom/bb/mobile.cfg.
+               MOB_VTY=4247; MOB_CFG=/root/.osmocom/bb/mobile.cfg; START_OPT=(pbx)
+               L1_REQ=(dspcon "c54x_exe[^ ]* --arm" qosmocon qemu-system-arm); L1_INFO=()
+               DSPDIR="$OSMO_ALL_LOGS"
                # [2026-10-18] Par defaut le vocodeur est celui de la ROM : mobile en
                # « io-handler l1phy » (c54x_exe/run.sh genere mobile_pont_rom.cfg) et
                # port voix modelise. start-native.sh, lance par 00-demarrage, en herite.
@@ -312,9 +319,15 @@ lib_init() {
 # parce que run.sh (dsp) et qosmo (grgsm) n'ecrivent pas au meme endroit et
 # qu'un dossier peut garder le journal d'un run precedent.
 log_de() {   # $1 = dsp|qemu|osmocon|mobile|pont
-    local c best=""
-    [ "$1" = pont ] && { echo "$PONT_LOG"; return; }
-    for c in "$DSPDIR/$1.log" "$LOGDIR/$1.log"; do
+    local c best="" nom="$1"
+    # osmo-all : le DSP et le pont ecrivent dans dspcon.log, QEMU (qosmocon, sans osmocon) dans qosmocon.log
+    if [ "$MODE" = dsp ]; then
+        case "$1" in dsp|pont) nom=dspcon ;; qemu|osmocon) nom=qosmocon ;; esac
+        [ "$1" = pont ] && [ -s "$PONT_LOG" ] && [ "$PONT_LOG" -nt "$DSPDIR/dspcon.log" ] && { echo "$PONT_LOG"; return; }
+    else
+        [ "$1" = pont ] && { echo "$PONT_LOG"; return; }
+    fi
+    for c in "$DSPDIR/$nom.log" "$LOGDIR/$1.log"; do
         [ -s "$c" ] || continue
         [ -z "$best" ] || [ "$c" -nt "$best" ] && best="$c"
     done
@@ -332,7 +345,8 @@ lib_collecte() {
     fi
     if [ "$STOP_AFTER" = 1 ]; then
         say "arret de la pile (--stop-after)"
-        ( cd "$REPO" && CALYPSO_NO_ATTACH=1 ./start-native.sh --stop ) >"$OUT/stop-after.log" 2>&1
+        if [ "$MODE" = dsp ]; then osmo-all stop >"$OUT/stop-after.log" 2>&1
+        else ( cd "$REPO" && CALYPSO_NO_ATTACH=1 ./start-native.sh --stop ) >"$OUT/stop-after.log" 2>&1; fi
     fi
 }
 

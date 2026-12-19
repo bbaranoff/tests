@@ -115,6 +115,9 @@ ss7_clear_prohib() {
 
 mod_run() {
     local ko="" n note=""
+    if [ ! -x "$REPO/checks/ss7_check.sh" ]; then
+        verdict ss7 SAUTE "checks/ss7_check.sh absent de $REPO : pas de verification SS7"; return
+    fi
     ss7_hub_auto
     ss7_clear_prohib
     # Sans --multi, osmo-multi.conf ferait inventorier les op 2/3 (conteneurs
