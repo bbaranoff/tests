@@ -9,6 +9,74 @@ mod_titre() { echo "injection d'un ton 1 kHz, retour par l'echo $DEST, analyse F
 # d'un vocodeur qui decode n'importe quoi a aussi un niveau), la raie a 1 kHz
 # ne peut venir que de notre injection. Deux fenetres : silence (avant le ton)
 # et ton, pour lire le rapport signal/bruit du trajet.
+#
+# [2026-12-28] LE MEME TEST PAR LE PORT VOIX DU DSP. Sous osmo-all, sans le pont audio
+# (osmo-gapk absent), gsm_mic et gsm_audio n'existent pas : le vocodeur est celui de la ROM,
+# et « interface » branche le port voix du DSP (pont/vsp_audio.py : parec -> calypso_pcm_ul,
+# calypso_pcm_dl -> pacat) sur la sortie et le micro par defaut. La voix passait, le barreau
+# rendait ECHEC « sinks absents » (run du 28/12). Dans ce cas le barreau pose deux puits
+# muets A LUI (banc_voix_mic, banc_voix_hp), y DEPLACE les deux flux du pont voix le temps
+# de la mesure, puis les rend a leurs peripheriques d'origine et retire ses puits. Le
+# chemin mesure : banc_voix_mic -> parec -> port voix -> codeur FR de la ROM -> TCH montant
+# -> BTS -> MGW -> Asterisk Echo() -> TCH descendant -> decodeur de la ROM -> port voix ->
+# pacat -> banc_voix_hp. Pendant ces quelques secondes le haut-parleur se tait.
+# Les noms ne sont PAS gsm_mic / gsm_audio, expres : « interface » prend gsm_audio des
+# qu'il existe ; un puits muet oublie sous ce nom rendrait le banc silencieux au
+# demarrage suivant. Un banc_voix_* oublie ne change rien pour personne.
+VOIX_MODS=""; VOIX_FLUX=""            # modules poses et flux deplaces, a rendre
+voix_pa() { LC_ALL=C pactl "$@"; }    # sorties en anglais : on les lit
+# « index pid peripherique » de chaque flux : $1 = sink-inputs | source-outputs
+voix_flux() {
+    voix_pa list "$1" | awk '
+        /^(Sink Input|Source Output) #/ { if (i != "") print i, p, d; i = substr($NF, 2); p = "-"; d = "-" }
+        /^[ \t]*(Sink|Source): /        { d = $2 }
+        /application\.process\.id = /   { p = $NF; gsub(/"/, "", p) }
+        END { if (i != "") print i, p, d }'
+}
+voix_descend_de() {                   # $1 pid, $2 ancetre
+    local p="$1" n=0
+    while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$n" -lt 12 ]; do
+        [ "$p" = "$2" ] && return 0
+        p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"; n=$((n+1))
+    done
+    return 1
+}
+voix_port_dsp_rendre() {
+    local l genre idx org m
+    while read -r genre idx org; do
+        [ -n "$idx" ] || continue
+        if [ "$genre" = hp ]; then voix_pa move-sink-input "$idx" "$org" 2>/dev/null
+        else voix_pa move-source-output "$idx" "$org" 2>/dev/null; fi
+    done <<<"$VOIX_FLUX"
+    for m in $VOIX_MODS; do voix_pa unload-module "$m" 2>/dev/null; done
+    [ -n "$VOIX_MODS$VOIX_FLUX" ] && say "port voix du DSP rendu a ses peripheriques, puits du barreau retires"
+    VOIX_MODS=""; VOIX_FLUX=""
+}
+# Pose les deux puits et y deplace les flux du pont voix. Rend 1, raison dans VOIX_RAISON.
+voix_port_dsp_prendre() {
+    local run="${INTERFACE_RUN:-/tmp/interface}" vp idx pid org hp="" mic="" m
+    vp="$(cat "$run/voix.pid" 2>/dev/null)"
+    if [ -z "$vp" ] || ! kill -0 "$vp" 2>/dev/null; then
+        VOIX_RAISON="sinks gsm_mic / gsm_audio absents et pas de pont voix du DSP en marche ($run/voix.pid) : rien a mesurer"; return 1
+    fi
+    while read -r idx pid org; do voix_descend_de "$pid" "$vp" && hp="$idx $org"; done < <(voix_flux sink-inputs)
+    while read -r idx pid org; do voix_descend_de "$pid" "$vp" && mic="$idx $org"; done < <(voix_flux source-outputs)
+    if [ -z "$hp" ] || [ -z "$mic" ]; then
+        VOIX_RAISON="pont voix du DSP (pid $vp) : flux $([ -z "$hp" ] && echo 'pacat ')$([ -z "$mic" ] && echo 'parec ')introuvable(s) au serveur de son (voix.log)"; return 1
+    fi
+    trap voix_port_dsp_rendre EXIT; trap 'exit 143' TERM INT
+    for m in banc_voix_mic banc_voix_hp; do
+        idx="$(voix_pa load-module module-null-sink "sink_name=$m" "sink_properties=device.description=$m" 2>/dev/null)" \
+            || { VOIX_RAISON="module-null-sink $m refuse par le serveur de son"; voix_port_dsp_rendre; return 1; }
+        VOIX_MODS="$VOIX_MODS $idx"
+    done
+    VOIX_FLUX="hp $hp"$'\n'"mic $mic"
+    if ! voix_pa move-sink-input "${hp%% *}" banc_voix_hp || ! voix_pa move-source-output "${mic%% *}" banc_voix_mic.monitor; then
+        VOIX_RAISON="les flux du pont voix n'ont pas pu etre deplaces (pactl move-*)"; voix_port_dsp_rendre; return 1
+    fi
+    say "port voix du DSP (pont pid $vp) : flux pacat ${hp%% *} et parec ${mic%% *} deplaces sur les puits du barreau"
+    return 0
+}
 # [2026-12-28] ROOT SANS SESSION. banc-max lance apres « sudo su » n'a ni PULSE_SERVER ni
 # XDG_RUNTIME_DIR, alors que le serveur de son (PulseAudio ou pipewire-pulse) tourne dans la
 # session de l'utilisateur : pactl ne trouvait rien et le barreau tombait en ECHEC sur un banc
@@ -43,8 +111,13 @@ voix_pulse() {
 mod_run() {
     local py=/root/.env/bin/python3 ton="$OUT/voix-ton-1khz.wav" rec="$OUT/voix-retour.raw" ana="$OUT/voix-analyse.txt"
     voix_pulse || { verdict voix ECHEC "PulseAudio injoignable (PULSE_SERVER=${PULSE_SERVER:-? ; aucune session sous /run/user : PULSE_SERVER=unix:/run/user/<uid>/pulse/native})"; return; }
-    pactl list short sinks | grep -qw gsm_mic && pactl list short sources | grep -qw gsm_audio.monitor \
-        || { verdict voix ECHEC "sinks gsm_mic / gsm_audio absents (scripts/audio-chain.sh)"; return; }
+    # Les puits du pont audio s'ils existent (gapk sur l'hote, ou port voix branche dessus) ;
+    # sinon le port voix du DSP, pris le temps de la mesure (voir l'en-tete).
+    local MIC=gsm_mic HP=gsm_audio chemin=""
+    if ! { pactl list short sinks | grep -qw gsm_mic && pactl list short sources | grep -qw gsm_audio.monitor; }; then
+        voix_port_dsp_prendre || { verdict voix ECHEC "$VOIX_RAISON"; return; }
+        MIC=banc_voix_mic; HP=banc_voix_hp; chemin="port voix du DSP (vocodeur ROM) : "
+    fi
     $py - "$ton" <<'PY'
 import sys, wave, numpy as np
 sr=8000; t=np.arange(sr*4)/sr
@@ -65,7 +138,7 @@ PY
     # VOIX_ATTENTE_ANNONCE_S borne l'attente (defaut 30).
     local w silence=0 rmsv
     for w in $(seq 1 "${VOIX_ATTENTE_ANNONCE_S:-30}"); do
-        timeout --foreground 2 parecord --device=gsm_audio.monitor --rate=8000 --channels=1 --format=s16le --raw "$OUT/voix-sonde.raw" 2>/dev/null
+        timeout --foreground 2 parecord --device="$HP.monitor" --rate=8000 --channels=1 --format=s16le --raw "$OUT/voix-sonde.raw" 2>/dev/null
         rmsv="$($py - "$OUT/voix-sonde.raw" <<'PY2'
 import sys, numpy as np
 x=np.fromfile(sys.argv[1],dtype='<i2').astype(float)
@@ -86,12 +159,12 @@ PY2
     # l'arrivee du ton dans les deux enregistrements (pas de 20 ms), plus « meilleure fenetre - 3 s »
     # qui ajoutait jusqu'a 2 s (6,0 s annoncees pour 4,5 s reelles, run 12:12).
     local mic="$OUT/voix-micro.raw"
-    timeout --foreground "$REC_S" parecord --device=gsm_audio.monitor --rate=8000 --channels=1 --format=s16le --raw "$rec" &
+    timeout --foreground "$REC_S" parecord --device="$HP.monitor" --rate=8000 --channels=1 --format=s16le --raw "$rec" &
     local prec=$!
-    timeout --foreground "$REC_S" parecord --device=gsm_mic.monitor --rate=8000 --channels=1 --format=s16le --raw "$mic" &
+    timeout --foreground "$REC_S" parecord --device="$MIC.monitor" --rate=8000 --channels=1 --format=s16le --raw "$mic" &
     local pmic=$!
     sleep 3                                   # 3 s de silence : la reference
-    timeout --foreground 6 paplay --device=gsm_mic "$ton"  # 4 s de ton dans le micro
+    timeout --foreground 6 paplay --device="$MIC" "$ton"  # 4 s de ton dans le micro
     wait $prec $pmic 2>/dev/null
     raccrocher >> "$OUT/voix-appel-vty.txt"; sleep 2   # VTY, ou touche rouge en Magnetite
     local res; res="$($py - "$rec" "$mic" <<'PY'
@@ -129,5 +202,5 @@ print(f"{'OK' if ok else 'ECHEC'} retour: ton retrouve a t={t_ton:.1f}s ({lat}),
 PY
 )"
     printf '%s\n' "$res" > "$ana"
-    case "$res" in OK*) verdict voix OK "${res#OK }" ;; *) verdict voix ECHEC "${res#ECHEC }" ;; esac
+    case "$res" in OK*) verdict voix OK "$chemin${res#OK }" ;; *) verdict voix ECHEC "$chemin${res#ECHEC }" ;; esac
 }
