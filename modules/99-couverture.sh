@@ -96,7 +96,7 @@ ASSIGNMENT COMMAND (TCH);pont annonce au DSP;pont;ASSIGNMENT COMMAND : TCH;ASSIG
 bascule BSP -> TCH;ROM TI suit la tache TCHT/TCHA du firmware;dsp;\[montant\] TCH : le firmware poste la tache\|\[montant\] TCH: the firmware posts task;;
 ASSIGNMENT COMPLETE;mobile -> pont;mobile;ASSIGNMENT COMPLETE (cause;ASSIGNMENT FAILURE;le pont ne suffixe pas sa ligne FACCH (uplink.py:275), preuve lue chez le mobile
 TCH/F descendant : decodage canal;ROM TI (Viterbi);dsp;\[a_dd\];;
-TCH/F descendant : qualite (B_BFI);ROM TI;dsp;\[a_dd\].*BFI=0;bfi=[1-9];B_BFI juste depuis qosmo a19dde59 (MVKD/MVDK sous RPT) : restent les trames vraiment mauvaises (c214) et les vols FACCH (8084), masquees par layer1.highram_patched
+TCH/F descendant : qualite (B_BFI / B_FIRE1);ROM;dsp;\[a_dd\].*FIRE=0 BFI=0;\[a_dd\].*\(ko=[1-9]\|bfi=[1-9]\);[2026-12-28] la ROM TI marque une trame de parole mauvaise par B_BFI (compteur bfi=), la ROM libre par B_FIRE1 (rom-libre/rom.s parole_dl : en-tete 8040h quand le CRC3 est faux ; compteur ko=) : les deux comptent, sinon la ROM libre sortait GERE avec 86 trames en erreur (campagne du 28/12). B_BFI juste depuis qosmo a19dde59 (MVKD/MVDK sous RPT) : restent les trames vraiment mauvaises (c214) et les vols FACCH (8084), masquees par layer1.highram_patched
 FACCH montant;firmware -> montant.c;dsp;\[montant\] FACCH UL;FACCH montante ECARTEE;
 SACCH montant en TCH;firmware -> montant.c;dsp;\[montant\] SACCH UL;Radio link lost signal\|LOS during dedicated;README : correctif MVKD/MVDK, point ouvert n°2
 garde MVKD/MVDK;qosmo c54x_exec.c;qemu;;\[garde-3d89\];une ligne = la garde a joue
