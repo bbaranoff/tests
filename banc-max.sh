@@ -55,10 +55,12 @@
 #                                       libre, bts, bts-classique, ms-magnetite),
 #                                       chacune jusqu'au bout, avec
 #                                       --4g --multi --ms2 --data --legacy
-#     banc-max.sh --2g                  TOUTE LA 2G : comme --all (les cinq couches 1, le
-#                                       DSP joue DEUX fois : ROM TI puis ROM libre ; avec
-#                                       --multi --ms2 --data --legacy) mais SANS la 4G.
-#                                       « --2g --4g » revient a --all
+#     banc-max.sh --2g                  LA 2G QUI DEMARRE PAR OSMO-ALL : le DSP joue DEUX
+#                                       fois (ROM TI puis ROM libre), chacun redemarre et
+#                                       pousse jusqu'au bout, avec --ms2 --data --legacy.
+#                                       Ni 4G ni --multi. Les autres couches 1 attendent
+#                                       leur portage sur osmo-all ; MODES_2G="..." pour
+#                                       changer la liste
 #     banc-max.sh --dsp --rom-ti        le DSP sur la mask-ROM TI   (osmo-all --rom-ti pbx)
 #     banc-max.sh --dsp --rom-free      le DSP sur la ROM libre     (osmo-all --rom-free pbx)
 #                                       Sans l'une des deux : la ROM par defaut d'osmo-all.
@@ -222,16 +224,27 @@ fi
 # sont deposees dans ARGS parce que la campagne ne transmet a chaque mode que ce qui s'y
 # trouve (sinon « SAUTE sans --4g/--multi/--ms2... »). Elle retire elle-meme --all et
 # les noms de modes (voir _campagne.sh), sans quoi chaque fils relancerait une campagne.
-# [2026-12-28] --2g = la meme campagne SANS la 4G : tout ce que le banc sait faire en 2G
-# (les cinq couches 1, l'inter-operateur SS7, MS#2, le GPRS, l'ancienne suite), et rien
-# d'Open5GS/srsRAN. --4g n'est pas depose : le barreau 4g rend « SAUTE sans --4g ». Ecrire
-# « --2g --4g » le remet (il est alors dans ARGS), ce qui revient a --all.
-if [ "$ALL" = 1 ] || [ "$DEUXG" = 1 ]; then
+if [ "$ALL" = 1 ]; then
     # Le DSP est joue deux fois, une par ROM : dsp-rom-ti et dsp-rom-free sont des noms de
     # campagne (colonne du rapport, lien du run), que _campagne.sh deplie en --dsp --rom-*.
     CAMPAGNE=1; MODES_CAMPAGNE="grgsm dsp-rom-ti dsp-rom-free bts bts-classique ms-magnetite"
-    OPTS_TOUT="--multi --ms2 --data --legacy"; [ "$ALL" = 1 ] && OPTS_TOUT="--4g $OPTS_TOUT"
-    for o in $OPTS_TOUT; do
+    for o in --4g --multi --ms2 --data --legacy; do
+        liste_contient "$(IFS=,; echo "${ARGS[*]}")" "$o" || ARGS+=("$o")
+    done
+fi
+
+# ── --2g : LA 2G QUI DEMARRE ─────────────────────────────────────────────────
+# [2026-12-28] Une campagne sur le DSP seul, une fois par ROM (TI puis libre), avec les
+# barreaux optionnels 2G (ms2, data, legacy). Pourquoi pas les cinq couches 1 de --all :
+# depuis le 2026-12-09 seul le mode dsp se lance par osmo-all ; grgsm, bts, bts-classique
+# et ms-magnetite appellent encore start-native.sh, et --multi launch/start-multi.sh, qui
+# n'existent plus dans /opt/GSM/operator. Le run du 28/12 a 20:01 le montre : grgsm rend
+# « le MSC n'ecoute toujours pas apres 120 s », et --multi ferait echouer « demarrage »
+# (hub absent) jusque dans les modes dsp. Quand ces lancements seront portes sur osmo-all
+# (il a deja les modes grgsm et magnetite), MODES_2G les rajoute sans toucher ce fichier.
+if [ "$DEUXG" = 1 ] && [ "$ALL" != 1 ]; then
+    CAMPAGNE=1; MODES_CAMPAGNE="${MODES_2G:-dsp-rom-ti dsp-rom-free}"
+    for o in --ms2 --data --legacy; do
         liste_contient "$(IFS=,; echo "${ARGS[*]}")" "$o" || ARGS+=("$o")
     done
 fi
