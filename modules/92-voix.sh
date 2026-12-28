@@ -109,7 +109,15 @@ voix_pulse() {
     return 1
 }
 mod_run() {
-    local py=/root/.env/bin/python3 ton="$OUT/voix-ton-1khz.wav" rec="$OUT/voix-retour.raw" ana="$OUT/voix-analyse.txt"
+    local py="" c ton="$OUT/voix-ton-1khz.wav" rec="$OUT/voix-retour.raw" ana="$OUT/voix-analyse.txt"
+    # [2026-12-28] Le venv /root/.env peut manquer (banc installe par paquets) : on prend le
+    # premier python qui a numpy, comme lib_pytest retombe sur le python systeme. Verifie
+    # AVANT de toucher au son : sans lui le barreau deplacait les flux du pont voix pour
+    # ne rien mesurer (run du 28/12, 20:28 : « /root/.env/bin/python3 : aucun fichier »).
+    for c in "${CALYPSO_PY:-}" /root/.env/bin/python3 /usr/bin/python3 python3; do
+        [ -n "$c" ] && command -v "$c" >/dev/null 2>&1 && "$c" -c 'import numpy' 2>/dev/null && { py="$c"; break; }
+    done
+    [ -n "$py" ] || { verdict voix ECHEC "aucun python avec numpy (venv /root/.env absent ; apt install python3-numpy)"; return; }
     voix_pulse || { verdict voix ECHEC "PulseAudio injoignable (PULSE_SERVER=${PULSE_SERVER:-? ; aucune session sous /run/user : PULSE_SERVER=unix:/run/user/<uid>/pulse/native})"; return; }
     # Les puits du pont audio s'ils existent (gapk sur l'hote, ou port voix branche dessus) ;
     # sinon le port voix du DSP, pris le temps de la mesure (voir l'en-tete).
