@@ -335,7 +335,17 @@ log_de() {   # $1 = dsp|qemu|osmocon|mobile|pont
     # osmo-all : le DSP et le pont ecrivent dans dspcon.log, QEMU (qosmocon, sans osmocon) dans qosmocon.log
     if [ "$MODE" = dsp ]; then
         case "$1" in dsp|pont) nom=dspcon ;; qemu|osmocon) nom=qosmocon ;; esac
-        [ "$1" = pont ] && [ -s "$PONT_LOG" ] && [ "$PONT_LOG" -nt "$DSPDIR/dspcon.log" ] && { echo "$PONT_LOG"; return; }
+        # [2026-12-28] le pont est « interface » : il ecrit son journal a lui (interface : $INTERFACE_RUN/pont.log),
+        # pas dans dspcon.log. Lu dans dspcon.log, 8 lignes de la couverture (IMMEDIATE ASSIGNMENT, ASSIGNMENT
+        # COMMAND, CHANNEL RELEASE, STATS...) sortaient NON OBSERVE sur un appel reussi. Le plus recent gagne ;
+        # sans aucun, dspcon.log comme avant.
+        if [ "$1" = pont ]; then
+            for c in "${INTERFACE_RUN:-/tmp/interface}/pont.log" "$DSPDIR/interface.log" "$DSPDIR/pont.log" "$PONT_LOG"; do
+                [ -s "$c" ] || continue
+                [ -z "$best" ] || [ "$c" -nt "$best" ] && best="$c"
+            done
+            [ -n "$best" ] && { echo "$best"; return; }
+        fi
     else
         [ "$1" = pont ] && { echo "$PONT_LOG"; return; }
     fi
