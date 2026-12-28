@@ -202,6 +202,8 @@ mod_run() {
         while IFS=';' read -r fonction qui journal preuve symptome note; do
             marqueur_absent
             [ -n "$fonction" ] || continue
+            # [2026-12-28] le tableau nomme « ROM TI » ; lance avec --rom-free, c'est la ROM libre qui fait le travail
+            [ "${BANC_ROM:-}" = libre ] && qui="${qui//ROM TI/ROM libre}"
             case "$journal" in dsp|qemu|osmocon|mobile|pont|cfg|modem) ;;
                 *) echo "  !! ligne de table mal formee (champ journal « $journal », un ';' de trop ?) : ${fonction:0:50}" ;; esac
             src="${JLOG[$journal]:-}"; n_p=0; n_s=0
