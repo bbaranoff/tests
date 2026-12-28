@@ -92,7 +92,15 @@ campagne_run() {
     sed 's/\x1b\[[0-9;]*m//g' "$dir/.rapport-ecran.txt" > "$dir/rapport.txt"; rm -f "$dir/.rapport-ecran.txt"
     say "rapport : $dir/rapport.txt"
     # Le PDF : meme contenu, mis en page, plus les extraits de preuve.
-    if "$TESTS/rapport.py" "$dir" > "$dir/rapport-pdf.log" 2>&1; then say "PDF     : $dir/rapport.pdf"
+    # [2026-12-28] rapport.py commence par #!/root/.env/bin/python3 : sans ce venv (banc
+    # installe par paquets) il ne se lancait meme pas (« PDF non produit », campagne de
+    # 20:47). On le donne au premier python qui a reportlab ; sans aucun, on dit quoi installer.
+    local pypdf="" cpy
+    for cpy in "${CALYPSO_PY:-}" /root/.env/bin/python3 /usr/bin/python3 python3; do
+        [ -n "$cpy" ] && command -v "$cpy" >/dev/null 2>&1 && "$cpy" -c 'import reportlab' 2>/dev/null && { pypdf="$cpy"; break; }
+    done
+    if [ -z "$pypdf" ]; then say "PDF non produit : aucun python avec reportlab (apt install python3-reportlab)"
+    elif "$pypdf" "$TESTS/rapport.py" "$dir" > "$dir/rapport-pdf.log" 2>&1; then say "PDF     : $dir/rapport.pdf"
     else say "PDF non produit (voir $dir/rapport-pdf.log)"; fi
     rapport_finaliser finished
     RAPPORT_DEBUT=""
