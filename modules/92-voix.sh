@@ -25,13 +25,16 @@ mod_titre() { echo "injection d'un ton 1 kHz, retour par l'echo $DEST, analyse F
 # demarrage suivant. Un banc_voix_* oublie ne change rien pour personne.
 VOIX_MODS=""; VOIX_FLUX=""            # modules poses et flux deplaces, a rendre
 voix_pa() { LC_ALL=C pactl "$@"; }    # sorties en anglais : on les lit
-# « index pid peripherique » de chaque flux : $1 = sink-inputs | source-outputs
+# « index pid peripherique sourdine volume » de chaque flux : $1 = sink-inputs | source-outputs
+# (volume = la valeur brute du premier canal, 65536 = 100 % ; « - » quand pactl n'en donne pas)
 voix_flux() {
     voix_pa list "$1" | awk '
-        /^(Sink Input|Source Output) #/ { if (i != "") print i, p, d; i = substr($NF, 2); p = "-"; d = "-" }
+        /^(Sink Input|Source Output) #/ { if (i != "") print i, p, d, m, v; i = substr($NF, 2); p = "-"; d = "-"; m = "-"; v = "-" }
         /^[ \t]*(Sink|Source): /        { d = $2 }
+        /^[ \t]*Mute: /                 { m = ($2 == "yes") ? 1 : 0 }
+        /^[ \t]*Volume: /               { if (match($0, /: +[0-9]+ +\//)) { v = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", v) } }
         /application\.process\.id = /   { p = $NF; gsub(/"/, "", p) }
-        END { if (i != "") print i, p, d }'
+        END { if (i != "") print i, p, d, m, v }'
 }
 voix_descend_de() {                   # $1 pid, $2 ancetre
     local p="$1" n=0
@@ -42,11 +45,13 @@ voix_descend_de() {                   # $1 pid, $2 ancetre
     return 1
 }
 voix_port_dsp_rendre() {
-    local l genre idx org m
-    while read -r genre idx org; do
+    local genre idx org mu vo m quoi
+    while read -r genre idx org mu vo; do
         [ -n "$idx" ] || continue
-        if [ "$genre" = hp ]; then voix_pa move-sink-input "$idx" "$org" 2>/dev/null
-        else voix_pa move-source-output "$idx" "$org" 2>/dev/null; fi
+        quoi=sink-input; [ "$genre" = hp ] || quoi=source-output
+        voix_pa "move-$quoi" "$idx" "$org" 2>/dev/null
+        [ "${vo:--}" = - ] || voix_pa "set-$quoi-volume" "$idx" "$vo" 2>/dev/null
+        [ "${mu:--}" = - ] || voix_pa "set-$quoi-mute" "$idx" "$mu" 2>/dev/null
     done <<<"$VOIX_FLUX"
     for m in $VOIX_MODS; do voix_pa unload-module "$m" 2>/dev/null; done
     [ -n "$VOIX_MODS$VOIX_FLUX" ] && say "port voix du DSP rendu a ses peripheriques, puits du barreau retires"
@@ -54,13 +59,13 @@ voix_port_dsp_rendre() {
 }
 # Pose les deux puits et y deplace les flux du pont voix. Rend 1, raison dans VOIX_RAISON.
 voix_port_dsp_prendre() {
-    local run="${INTERFACE_RUN:-/tmp/interface}" vp idx pid org hp="" mic="" m
+    local run="${INTERFACE_RUN:-/tmp/interface}" vp idx pid org mu vo hp="" mic="" m
     vp="$(cat "$run/voix.pid" 2>/dev/null)"
     if [ -z "$vp" ] || ! kill -0 "$vp" 2>/dev/null; then
         VOIX_RAISON="sinks gsm_mic / gsm_audio absents et pas de pont voix du DSP en marche ($run/voix.pid) : rien a mesurer"; return 1
     fi
-    while read -r idx pid org; do voix_descend_de "$pid" "$vp" && hp="$idx $org"; done < <(voix_flux sink-inputs)
-    while read -r idx pid org; do voix_descend_de "$pid" "$vp" && mic="$idx $org"; done < <(voix_flux source-outputs)
+    while read -r idx pid org mu vo; do voix_descend_de "$pid" "$vp" && hp="$idx $org $mu $vo"; done < <(voix_flux sink-inputs)
+    while read -r idx pid org mu vo; do voix_descend_de "$pid" "$vp" && mic="$idx $org $mu $vo"; done < <(voix_flux source-outputs)
     if [ -z "$hp" ] || [ -z "$mic" ]; then
         VOIX_RAISON="pont voix du DSP (pid $vp) : flux $([ -z "$hp" ] && echo 'pacat ')$([ -z "$mic" ] && echo 'parec ')introuvable(s) au serveur de son (voix.log)"; return 1
     fi
@@ -74,7 +79,13 @@ voix_port_dsp_prendre() {
     if ! voix_pa move-sink-input "${hp%% *}" banc_voix_hp || ! voix_pa move-source-output "${mic%% *}" banc_voix_mic.monitor; then
         VOIX_RAISON="les flux du pont voix n'ont pas pu etre deplaces (pactl move-*)"; voix_port_dsp_rendre; return 1
     fi
-    say "port voix du DSP (pont pid $vp) : flux pacat ${hp%% *} et parec ${mic%% *} deplaces sur les puits du barreau"
+    # LE VOLUME NE COMPTE PAS. Les puits du barreau naissent a 100 %, mais les deux flux gardent
+    # leur reglage en changeant de peripherique : son coupe ou a zero dans le melangeur, et le
+    # ton ne reviendrait pas alors que le trajet GSM est bon. Le temps de la mesure ils sont a
+    # 100 % sans sourdine ; voix_port_dsp_rendre leur rend le reglage lu ci-dessus.
+    voix_pa set-sink-input-mute "${hp%% *}" 0 2>/dev/null;       voix_pa set-sink-input-volume "${hp%% *}" 65536 2>/dev/null
+    voix_pa set-source-output-mute "${mic%% *}" 0 2>/dev/null;   voix_pa set-source-output-volume "${mic%% *}" 65536 2>/dev/null
+    say "port voix du DSP (pont pid $vp) : flux pacat ${hp%% *} et parec ${mic%% *} deplaces sur les puits du barreau, a 100 %"
     return 0
 }
 # [2026-12-28] ROOT SANS SESSION. banc-max lance apres « sudo su » n'a ni PULSE_SERVER ni
@@ -144,18 +155,28 @@ PY
     # qui monte (silence -> silence, capture -> retour 1-2 s plus tard). On attend
     # donc le silence descendant (fin d'annonce) avant la reference et le ton.
     # VOIX_ATTENTE_ANNONCE_S borne l'attente (defaut 30).
-    local w silence=0 rmsv
+    # [2026-12-28] D'ABORD L'ENTENDRE COMMENCER. Par le port voix du DSP le descendant
+    # n'arrive qu'apres plusieurs secondes : les deux premieres sondes lisaient 0, le barreau
+    # croyait l'annonce finie et injectait le ton pendant qu'elle jouait (run de 20:34 :
+    # « rms silence=3293 », raie a 330 Hz, c'etait la voix d'Asterisk). Deux silences de
+    # suite ne valent fin d'annonce qu'apres avoir entendu quelque chose ; si rien ne vient
+    # en VOIX_ATTENTE_DEBUT_S (defaut 14 s), il n'y a pas d'annonce et on mesure.
+    local w silence=0 rmsv entendu=0 debut="${VOIX_ATTENTE_DEBUT_S:-14}"
     for w in $(seq 1 "${VOIX_ATTENTE_ANNONCE_S:-30}"); do
-        timeout --foreground 2 parecord --device="$HP.monitor" --rate=8000 --channels=1 --format=s16le --raw "$OUT/voix-sonde.raw" 2>/dev/null
+        timeout --foreground 2 parecord --volume=65536 --device="$HP.monitor" --rate=8000 --channels=1 --format=s16le --raw "$OUT/voix-sonde.raw" 2>/dev/null
         rmsv="$($py - "$OUT/voix-sonde.raw" <<'PY2'
 import sys, numpy as np
 x=np.fromfile(sys.argv[1],dtype='<i2').astype(float)
 print(int(np.sqrt(np.mean(x*x))) if len(x) else 0)
 PY2
 )"
-        if [ "${rmsv:-0}" -lt 150 ]; then silence=$((silence+1)); [ "$silence" -ge 2 ] && break; else silence=0; fi
+        if [ "${rmsv:-0}" -lt 150 ]; then
+            silence=$((silence+1))
+            [ "$silence" -ge 2 ] && { [ "$entendu" = 1 ] || [ "$((w*2))" -ge "$debut" ]; } && break
+        else silence=0; entendu=1; fi
     done
-    say "annonce Asterisk terminee apres ~$((w*1))s (rms descendant ${rmsv:-?}) ; injection du ton"
+    if [ "$entendu" = 1 ]; then say "annonce Asterisk terminee apres ~$((w*2))s (rms descendant ${rmsv:-?}) ; injection du ton"
+    else say "aucun son descendant en $((w*2))s (pas d'annonce, ou descendant muet) ; injection du ton"; fi
     rm -f "$OUT/voix-sonde.raw"
     # [2026-09-30] 30 s et non 12 : en mode dsp le montant porte le ton ~10 s
     # apres son injection (trames de parole montantes manquantes, ~20 %, le
@@ -167,12 +188,12 @@ PY2
     # l'arrivee du ton dans les deux enregistrements (pas de 20 ms), plus « meilleure fenetre - 3 s »
     # qui ajoutait jusqu'a 2 s (6,0 s annoncees pour 4,5 s reelles, run 12:12).
     local mic="$OUT/voix-micro.raw"
-    timeout --foreground "$REC_S" parecord --device="$HP.monitor" --rate=8000 --channels=1 --format=s16le --raw "$rec" &
+    timeout --foreground "$REC_S" parecord --volume=65536 --device="$HP.monitor" --rate=8000 --channels=1 --format=s16le --raw "$rec" &
     local prec=$!
-    timeout --foreground "$REC_S" parecord --device="$MIC.monitor" --rate=8000 --channels=1 --format=s16le --raw "$mic" &
+    timeout --foreground "$REC_S" parecord --volume=65536 --device="$MIC.monitor" --rate=8000 --channels=1 --format=s16le --raw "$mic" &
     local pmic=$!
     sleep 3                                   # 3 s de silence : la reference
-    timeout --foreground 6 paplay --device="$MIC" "$ton"  # 4 s de ton dans le micro
+    timeout --foreground 6 paplay --volume=65536 --device="$MIC" "$ton"  # 4 s de ton dans le micro
     wait $prec $pmic 2>/dev/null
     raccrocher >> "$OUT/voix-appel-vty.txt"; sleep 2   # VTY, ou touche rouge en Magnetite
     local res; res="$($py - "$rec" "$mic" <<'PY'
