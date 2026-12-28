@@ -72,7 +72,7 @@ T
 tableau_dsp() { cat <<'T'
 API RAM partagee ARM <-> DSP;qosmo + c54x_exe;qemu;pont DSP : API RAM partagee\|DSP bridge: shared API RAM;;
 tache FB postee par l'ARM;firmware (layer1);dsp;tache FB postee par l'ARM\|FB task posted by the ARM;;[2026-12-28] plus journalise : chaine absente de c54x_exe be0c3fb et de qosmo, la ligne FB ci-dessous en tient lieu;
-FB (FCCH) detection;ROM TI dans c54x_exe (d_fb_det);dsp;\[jalon\] fn=[0-9]* d_fb_det=1\|d_fb_det=[1-9];;[2026-12-28] preuve = ligne periodique de c54x_exe (pont.c, une trame sur 217) : un FB bref peut tomber entre deux lignes;
+FB (FCCH) detection;ROM TI dans c54x_exe (d_fb_det);dsp;\[jalon\] fn=[0-9]* d_fb_det=1\|d_fb_det=[1-9]\|a_sch=[0-9a-f ]*[1-9a-f][0-9a-f ]* sync=;;[2026-12-28] preuve = ligne periodique de c54x_exe (pont.c, une trame sur 217) : d_fb_det leve, ou a_sch ecrit (le firmware ne poste la tache SB qu'apres un FB accepte, prim_fbsb.c). d_fb_det seul tombait entre deux lignes un run sur deux (campagne de 23:23);
 tache SB postee par l'ARM;firmware;dsp;tache SB postee par l'ARM\|SB task posted by the ARM;;fenetre SB rarement armee (README) ; [2026-12-28] plus journalise (chaine absente des sources), la ligne SB ci-dessous en tient lieu
 SB (SCH) decodage, BSIC;ROM TI (a_sch);dsp;SB PLAUSIBLE\|a_sch=[0-9a-f ]*[1-9a-f][0-9a-f ]* sync=;a_sch *: \(jamais ecrit\|never written\);
 BCCH SI1/2/4 decodes;ROM TI (decodage canal) -> firmware -> mobile;mobile;New SYSTEM INFORMATION [124];;
@@ -131,8 +131,8 @@ montant : A5;hote : pont;pont;;A5 dl=[0-9]* ul=[1-9];
 T
 }
 chemin_dsp() { cat <<'T'
-FB : detection;ROM (d_fb_det);dsp;d_fb_det=1;;
-SB/SCH : decodage, BSIC;ROM (a_sch) sinon SB en conserve;dsp;CRC_OK;\[can-sb\];conserve = hacks CAN_* (pont.c)
+FB : detection;ROM (d_fb_det);dsp;d_fb_det=[1-9]\|a_sch=[0-9a-f ]*[1-9a-f][0-9a-f ]* sync=;;[2026-12-28] d_fb_det leve ou a_sch ecrit (pas de SB sans FB accepte)
+SB/SCH : decodage, BSIC;ROM (a_sch) sinon SB en conserve;dsp;CRC_OK\|a_sch=[0-9a-f ]*[1-9a-f][0-9a-f ]* sync=;\[can-sb\];conserve = hacks CAN_* (pont.c)
 descendant : BCCH/CCCH/SDCCH/SACCH;ROM (a_cd lu par le firmware);dsp;\[a_cd\];;SACCH/8 souvent FIRE KO (rapport 2026-10-03)
 descendant : IMMEDIATE ASSIGNMENT;ROM : reference identique a last_rach (RACH de la ROM a son fn) sinon retouche hote (qosmo calypso_trx.c);qemu;identique a last_rach\|same as last_rach;-> [0-9]*/[0-9]*/[0-9]* (last_rach;[2026-10-15] motifs des deux chemins (avant : seul l hote etait compte)
 descendant : FACCH/F;ROM (a_fd);dsp;\[a_fd\];;
