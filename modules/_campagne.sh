@@ -30,8 +30,13 @@ campagne_run() {
         NOMS+=("$mode"); VERD[$mode]=NON-TESTE; DET[$mode]=""
     done
     rapport_init
+    # [2026-12-28] LA COULEUR TRAVERSE LA CAMPAGNE. Chaque mode est lu par « tee » : sa sortie
+    # n'est plus un terminal et il s'affichait sans couleur. Quand la campagne, elle, ecrit
+    # sur un terminal en couleur (G non vide), le fils est force (BANC_COULEUR, BANC_LARGEUR)
+    # et les codes sont retires du journal une fois le mode fini : <mode>.log reste lisible.
+    local coul=0; [ -n "$G" ] && coul=1
     for mode in $modes; do
-        say "── mode $mode ──"
+        say "${B}── mode $mode ──${Z}"
         RAPPORT_ACTIF="$mode"
         rapport_live running
         # [2026-12-28] dsp-rom-ti / dsp-rom-free : le mode dsp, une fois par ROM. Le nom de
@@ -41,8 +46,9 @@ campagne_run() {
             dsp-rom-free) margs=(--dsp --rom-free) ;;
             *)            margs=("--$mode") ;;
         esac
-        QMD_WORKER=0 BANC_CAMPAGNE_DIR="$dir" BANC_CAMPAGNE_NOM="$mode" bash "$TESTS/banc-max.sh" "${margs[@]}" --restart --continue "${extra[@]}" 2>&1 | tee "$dir/$mode.log"
+        QMD_WORKER=0 BANC_CAMPAGNE_DIR="$dir" BANC_CAMPAGNE_NOM="$mode" BANC_COULEUR="$coul" BANC_LARGEUR="$LARGEUR" bash "$TESTS/banc-max.sh" "${margs[@]}" --restart --continue "${extra[@]}" 2>&1 | tee "$dir/$mode.log"
         rc=${PIPESTATUS[0]}
+        [ "$coul" = 1 ] && sed -i 's/\x1b\[[0-9;]*m//g' "$dir/$mode.log"
         [ "$rc" = 130 ] && { say "campagne interrompue pendant le mode $mode"; rapport_finaliser interrupted; return 130; }
         echo "$rc" > "$dir/$mode.rc"
         VERD[$mode]=OK; [ "$rc" = 0 ] || VERD[$mode]=ECHEC
@@ -55,16 +61,17 @@ campagne_run() {
     {
         echo "=== CAMPAGNE $stamp — echelle des elements : $modes ==="
         echo
-        printf '  %-16s' barreau; for mode in $modes; do printf ' %-14s' "$mode"; done; echo
+        printf '  %s%-16s' "$B" barreau; for mode in $modes; do printf ' %-14s' "$mode"; done; echo "$Z"
         # Jointure par NOM de barreau : les runs peuvent ne pas avoir la meme liste
         # (un module ajoute entre deux), le rang ne suffit pas.
-        local nom v fichiers=()
+        local nom v c fichiers=()
         for mode in $modes; do fichiers+=("$dir/$mode/verdict.txt"); done
         for nom in $(sed -n 's/^ *[0-9]* \([a-z0-9-]*\) .*/\1/p' "${fichiers[@]}" 2>/dev/null | awk '!seen[$0]++'); do
             printf '  %-16s' "$nom"
             for mode in $modes; do
                 v="$(sed -n "s/^ *[0-9]* $nom *\([A-Z-]*\).*/\1/p" "$dir/$mode/verdict.txt" 2>/dev/null | head -1)"
-                printf ' %-14s' "${v:--}"
+                c="$D"; [ "$v" = OK ] && c="$G"; [ "$v" = ECHEC ] && c="$R"
+                printf ' %s%-14s%s' "$c" "${v:--}" "$Z"
             done
             echo
         done
@@ -79,7 +86,10 @@ campagne_run() {
             echo
         done
         echo "journaux : $dir/{$(echo $modes | tr ' ' ',')}/ (liens vers les runs)"
-    } | sed 's/\x1b\[[0-9;]*m//g' | tee "$dir/rapport.txt"
+    } > "$dir/.rapport-ecran.txt"
+    # l'ecran garde la couleur des verdicts, rapport.txt reste en texte nu (rapport.py le relit)
+    cat "$dir/.rapport-ecran.txt"
+    sed 's/\x1b\[[0-9;]*m//g' "$dir/.rapport-ecran.txt" > "$dir/rapport.txt"; rm -f "$dir/.rapport-ecran.txt"
     say "rapport : $dir/rapport.txt"
     # Le PDF : meme contenu, mis en page, plus les extraits de preuve.
     if "$TESTS/rapport.py" "$dir" > "$dir/rapport-pdf.log" 2>&1; then say "PDF     : $dir/rapport.pdf"

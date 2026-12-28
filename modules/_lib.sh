@@ -27,13 +27,17 @@ declare -A RAPPORT_TITRES=()
 RAPPORT_DEBUT=""; RAPPORT_ACTIF=""
 IMSI=""; MSISDN=""
 
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+# [2026-12-28] BANC_COULEUR=1 force la couleur quand la sortie n'est pas un terminal : la
+# campagne lit chaque mode a travers « tee », et ses runs sortaient en noir et blanc. Elle
+# pose BANC_COULEUR et BANC_LARGEUR pour ses fils, puis retire les codes du journal.
+# NO_COLOR garde le dernier mot.
+if { [ -t 1 ] || [ "${BANC_COULEUR:-0}" = 1 ]; } && [ -z "${NO_COLOR:-}" ]; then
     G=$'\e[32m'; R=$'\e[31m'; Y=$'\e[33m'; D=$'\e[2m'; B=$'\e[1m'; Z=$'\e[0m'
 else G=""; R=""; Y=""; D=""; B=""; Z=""; fi
 say()   { printf '  %s\n' "$*"; }
 # [2026-12-04] THE SCREEN: a title rule per step, a mark per verdict (✔ ✘ ·), a closing summary. The
 # files the reports read (verdict.txt...) keep their plain format: only the terminal is dressed.
-LARGEUR="$( { [ -t 1 ] && tput cols; } 2>/dev/null || echo 100)"; [ "${LARGEUR:-0}" -ge 60 ] 2>/dev/null || LARGEUR=100
+LARGEUR="${BANC_LARGEUR:-$( { [ -t 1 ] && tput cols; } 2>/dev/null || echo 100)}"; [ "${LARGEUR:-0}" -ge 60 ] 2>/dev/null || LARGEUR=100
 [ "$LARGEUR" -gt 140 ] && LARGEUR=140
 regle() { local n=$(( LARGEUR - ${#1} - 6 )); [ "$n" -lt 3 ] && n=3; printf '%*s' "$n" '' | sed 's/ /─/g'; }
 head_() { printf '\n%s━━ %s %s%s%s\n' "$B" "$*" "$D" "$(regle "$*")" "$Z"; }
