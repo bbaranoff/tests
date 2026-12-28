@@ -10,7 +10,7 @@ campagne_run() {
     local -A VERD=() DET=() RAPPORT_TITRES=()
     lib_dossier_run banc-max-campagne || { say "impossible de créer le dossier de campagne"; return 1; }
     local dir="$OUT" stamp="$STAMP"
-    local extra=() a mode rc
+    local extra=() a mode rc margs
     local modes="${MODES_CAMPAGNE:-grgsm dsp}"
     # --full, --all et les noms de modes sont « deplies » par la campagne elle-meme :
     # on les retire des extras pour ne pas les repasser a chaque mode (sinon le fils
@@ -19,6 +19,9 @@ campagne_run() {
     for a in "${ARGS[@]}"; do
         case "$a" in
             --campagne|--full|--all|--2g|--grgsm|--dsp|--bts|--bts-classique|--bts-classic|--ms-magnetite|--restart|--continue) ;;
+            # [2026-12-28] avec dsp-rom-ti / dsp-rom-free dans les modes, la ROM est fixee mode
+            # par mode : une --rom-* de la ligne de commande la contredirait.
+            --rom-ti|--rom-free|--rom-libre) case " $modes " in *" dsp-rom-"*) ;; *) extra+=("$a") ;; esac ;;
             *) extra+=("$a") ;;
         esac
     done
@@ -31,7 +34,14 @@ campagne_run() {
         say "── mode $mode ──"
         RAPPORT_ACTIF="$mode"
         rapport_live running
-        QMD_WORKER=0 BANC_CAMPAGNE_DIR="$dir" bash "$TESTS/banc-max.sh" "--$mode" --restart --continue "${extra[@]}" 2>&1 | tee "$dir/$mode.log"
+        # [2026-12-28] dsp-rom-ti / dsp-rom-free : le mode dsp, une fois par ROM. Le nom de
+        # campagne (BANC_CAMPAGNE_NOM) garde les deux runs distincts : lien, journal, colonne.
+        case "$mode" in
+            dsp-rom-ti)   margs=(--dsp --rom-ti) ;;
+            dsp-rom-free) margs=(--dsp --rom-free) ;;
+            *)            margs=("--$mode") ;;
+        esac
+        QMD_WORKER=0 BANC_CAMPAGNE_DIR="$dir" BANC_CAMPAGNE_NOM="$mode" bash "$TESTS/banc-max.sh" "${margs[@]}" --restart --continue "${extra[@]}" 2>&1 | tee "$dir/$mode.log"
         rc=${PIPESTATUS[0]}
         [ "$rc" = 130 ] && { say "campagne interrompue pendant le mode $mode"; rapport_finaliser interrupted; return 130; }
         echo "$rc" > "$dir/$mode.rc"

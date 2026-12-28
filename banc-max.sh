@@ -51,12 +51,19 @@
 #                                       --multi --restart (les deux couches 1,
 #                                       4G et inter-operateur, jusqu'a la voix)
 #     banc-max.sh --all                 ABSOLUMENT TOUT : campagne sur les CINQ
-#                                       couches 1 (grgsm, dsp, bts, bts-classique,
-#                                       ms-magnetite), chacune jusqu'au bout, avec
+#                                       couches 1 (grgsm, dsp en ROM TI puis en ROM
+#                                       libre, bts, bts-classique, ms-magnetite),
+#                                       chacune jusqu'au bout, avec
 #                                       --4g --multi --ms2 --data --legacy
-#     banc-max.sh --2g                  TOUTE LA 2G : comme --all (les cinq couches 1,
+#     banc-max.sh --2g                  TOUTE LA 2G : comme --all (les cinq couches 1, le
+#                                       DSP joue DEUX fois : ROM TI puis ROM libre ; avec
 #                                       --multi --ms2 --data --legacy) mais SANS la 4G.
 #                                       « --2g --4g » revient a --all
+#     banc-max.sh --dsp --rom-ti        le DSP sur la mask-ROM TI   (osmo-all --rom-ti pbx)
+#     banc-max.sh --dsp --rom-free      le DSP sur la ROM libre     (osmo-all --rom-free pbx)
+#                                       Sans l'une des deux : la ROM par defaut d'osmo-all.
+#                                       Mode dsp seulement, et avec --restart (la ROM se
+#                                       choisit au lancement de la pile)
 #     banc-max.sh --bts                 Magnetite par l'air : le Calypso de QEMU est le
 #                                       TRX de la BTS#0, le C139 Magnetite (firmware TI)
 #                                       est l'instance 2 (start-native --bts --ms-magnetite)
@@ -151,6 +158,9 @@ while [ $# -gt 0 ]; do
         --full)       FULL=1 ;;
         --all)        ALL=1 ;;
         --2g)         DEUXG=1 ;;
+        # [2026-12-28] la ROM du DSP : celle de TI ou la ROM libre (options d'osmo-all). Voir lib_init.
+        --rom-ti)     BANC_ROM=ti ;;
+        --rom-free|--rom-libre) BANC_ROM=libre ;;
         # [2026-10-26] les trois montages Magnetite (firmware TI, pilote au clavier) : voir _lib.sh lib_init
         --bts)        MODE=bts ;;
         --bts-classique|--bts-classic) MODE=bts-classique ;;
@@ -217,7 +227,9 @@ fi
 # d'Open5GS/srsRAN. --4g n'est pas depose : le barreau 4g rend « SAUTE sans --4g ». Ecrire
 # « --2g --4g » le remet (il est alors dans ARGS), ce qui revient a --all.
 if [ "$ALL" = 1 ] || [ "$DEUXG" = 1 ]; then
-    CAMPAGNE=1; MODES_CAMPAGNE="grgsm dsp bts bts-classique ms-magnetite"
+    # Le DSP est joue deux fois, une par ROM : dsp-rom-ti et dsp-rom-free sont des noms de
+    # campagne (colonne du rapport, lien du run), que _campagne.sh deplie en --dsp --rom-*.
+    CAMPAGNE=1; MODES_CAMPAGNE="grgsm dsp-rom-ti dsp-rom-free bts bts-classique ms-magnetite"
     OPTS_TOUT="--multi --ms2 --data --legacy"; [ "$ALL" = 1 ] && OPTS_TOUT="--4g $OPTS_TOUT"
     for o in $OPTS_TOUT; do
         liste_contient "$(IFS=,; echo "${ARGS[*]}")" "$o" || ARGS+=("$o")
@@ -316,9 +328,10 @@ if [ "$init_rc" != 0 ]; then
     exit "$init_rc"
 fi
 if [ -n "${BANC_CAMPAGNE_DIR:-}" ]; then
-    ln -sT -- "$OUT" "$BANC_CAMPAGNE_DIR/$MODE" || say "lien du rapport de campagne non créé"
+    # BANC_CAMPAGNE_NOM : le nom du run dans la campagne quand il differe du mode (dsp-rom-ti...)
+    ln -sT -- "$OUT" "$BANC_CAMPAGNE_DIR/${BANC_CAMPAGNE_NOM:-$MODE}" || say "lien du rapport de campagne non créé"
 fi
-say "mode ${B}$MODE${Z}  VTY mobile $MOB_VTY  conf $MOB_CFG  journal $OUT"
+say "mode ${B}$MODE${Z}$([ -n "${BANC_ROM:-}" ] && echo "  ROM $BANC_ROM")  VTY mobile $MOB_VTY  conf $MOB_CFG  journal $OUT"
 for m in "$TESTS"/modules/[0-9]*.sh; do
     nom="$(mod_nom "$m")"
     [ "${VERD[$nom]}" = SAUTE ] && continue

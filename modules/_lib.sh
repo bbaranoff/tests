@@ -273,6 +273,13 @@ lib_init() {
         dsp)   # [2026-12-09] montage osmo-all : interface, osmocom, dspcon (c54x_exe --arm sur la ROM),
                # qosmocon (QEMU + romload + socket L2, plus d'osmocon), mobile -c ~/.osmocom/bb/mobile.cfg.
                MOB_VTY=4247; MOB_CFG=/root/.osmocom/bb/mobile.cfg; START_OPT=(pbx)
+               # [2026-12-28] --rom-ti / --rom-free : la ROM que dspcon charge, par l'option du
+               # meme nom d'osmo-all. Sans BANC_ROM, osmo-all garde sa ROM par defaut.
+               case "${BANC_ROM:-}" in
+                   ti)    START_OPT=(--rom-ti pbx) ;;
+                   libre) START_OPT=(--rom-free pbx) ;;
+               esac
+               [ -n "${BANC_ROM:-}" ] && [ "$RESTART" != 1 ] && say "--rom-$BANC_ROM sans --restart : la pile en cours garde sa ROM"
                L1_REQ=(dspcon "c54x_exe[^ ]* --arm" qosmocon qemu-system-arm); L1_INFO=()
                DSPDIR="$OSMO_ALL_LOGS"
                # [2026-10-18] Par defaut le vocodeur est celui de la ROM : mobile en
@@ -312,6 +319,7 @@ lib_init() {
                fi
                DSPDIR="$MOB_RUNDIR" ;;
     esac
+    [ -n "${BANC_ROM:-}" ] && [ "$MODE" != dsp ] && say "ROM $BANC_ROM ignoree : le choix de ROM ne vaut qu'en mode dsp (ici $MODE)"
     IMSI="$(sed -n 's/^ *imsi \([0-9]\{15\}\).*/\1/p' "$MOB_CFG" 2>/dev/null | head -1)"
     return 0
 }
