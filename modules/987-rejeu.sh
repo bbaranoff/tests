@@ -12,7 +12,14 @@ mod_titre() { echo "rejeu deterministe FB/SB sur la ROM (c54x_exe --rejouer, san
 # Il ne depend ni de la radio ni du coeur : il tourne meme pile arretee, et ne touche pas a la
 # memoire partagee du banc (API RAM privee, port voix coupe : CALYPSO_VSP_SHM=0).
 #   REJEU_C54X=/chemin/c54x_exe   REJEU_ROM_DIR=/dossier/des/calypso_dsp.*.bin
-#   REJEU_TRAMES=4000   REJEU_BSIC=7   REJEU_PASSES=2
+#   REJEU_TRAMES=4000   REJEU_BSIC=7   REJEU_PASSES=2   REJEU_INSNS=130000
+# [2026-12-28] LE BUDGET D'INSTRUCTIONS PAR TRAME. Sans --insns, --rejouer donne 32 000
+# instructions par trame (src/main.c) : assez pour la ROM de TI, pas pour la ROM libre, dont
+# l'egaliseur et le Viterbi du SB prennent jusqu'a 116 000 cycles (rom-libre/CONTRAT-RX.md). Le
+# calcul debordait sur la trame suivante : 13 SB au bon BSIC mais a une trame pres, tous rejetes,
+# « NO SB » (run de 22:56). Mesure sur le banc : ROM libre KO de 32 000 a 50 000, OK de 60 000 a
+# 480 000 ; ROM TI OK a 32 000. 130 000 est le plancher de run.sh. C'est un plafond, pas un cout :
+# le DSP s'arrete des qu'il est a l'IDLE.
 # Le rejeu d'une capture TCH (tools/rejeu_banc) reste dans le barreau « emulateur ».
 
 rejeu_trouver() {   # -> REJEU_BIN, REJEU_ROM, REJEU_ENV, REJEU_D_OU
@@ -62,19 +69,19 @@ rejeu_trouver() {   # -> REJEU_BIN, REJEU_ROM, REJEU_ENV, REJEU_D_OU
 rejeu_fond() { grep -a -E '^  (FB[0-9]|SB[0-9]|SBcmd|SBresp)|^  (frames played|FB accepted|SB tried|DSP errors|CRC OK|VERDICT)|^  DSP instructions executed' "$1"; }
 
 mod_run() {
-    local n passes="${REJEU_PASSES:-2}" trames="${REJEU_TRAMES:-4000}" bsic="${REJEU_BSIC:-7}" rc f v nom_rom diff1 t0 dt
+    local n passes="${REJEU_PASSES:-2}" trames="${REJEU_TRAMES:-4000}" bsic="${REJEU_BSIC:-7}" insns="${REJEU_INSNS:-130000}" rc f v nom_rom diff1 t0 dt
     rejeu_trouver || { verdict rejeu SAUTE "c54x_exe introuvable (REJEU_C54X=/chemin/c54x_exe)"; return; }
     if [ -z "$REJEU_ROM" ] || [ ! -s "$REJEU_ROM/calypso_dsp.PROM0.bin" ]; then
         verdict rejeu SAUTE "aucune ROM${BANC_ROM:+ $BANC_ROM} trouvee${REJEU_ROM:+ dans $REJEU_ROM} (calypso_dsp.PROM0.bin) : REJEU_ROM_DIR=/dossier, ou lancer le banc"; return
     fi
     case "$passes" in ''|*[!0-9]*|0) passes=2 ;; esac
     nom_rom="${REJEU_ROM:-?}"
-    say "rejeu : $REJEU_BIN --rejouer, ROM $nom_rom, $trames trames max, BSIC $bsic ($REJEU_D_OU)"
+    say "rejeu : $REJEU_BIN --rejouer, ROM $nom_rom, $trames trames max, $insns insn/trame, BSIC $bsic ($REJEU_D_OU)"
     for n in $(seq 1 "$passes"); do
         f="$OUT/rejeu-$n.txt"; t0="$(date +%s)"
         env ${REJEU_ENV[@]+"${REJEU_ENV[@]}"} CALYPSO_VSP_SHM=0 CALYPSO_REJEU_ENREG=0 \
             timeout 120 nice -n 10 "$REJEU_BIN" --rejouer ${REJEU_ROM:+--rom-dir "$REJEU_ROM"} \
-            --trames "$trames" --bsic "$bsic" > "$f" 2>&1
+            --trames "$trames" --bsic "$bsic" --insns "$insns" > "$f" 2>&1
         rc=$?; dt=$(( $(date +%s) - t0 ))
         v="$(grep -a '^  VERDICT' "$f" | tail -1 | sed 's/^ *//')"
         say "passe $n : ${v:-aucune ligne VERDICT} (code $rc, ${dt}s)"
