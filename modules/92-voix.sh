@@ -9,9 +9,40 @@ mod_titre() { echo "injection d'un ton 1 kHz, retour par l'echo $DEST, analyse F
 # d'un vocodeur qui decode n'importe quoi a aussi un niveau), la raie a 1 kHz
 # ne peut venir que de notre injection. Deux fenetres : silence (avant le ton)
 # et ton, pour lire le rapport signal/bruit du trajet.
+# [2026-12-28] ROOT SANS SESSION. banc-max lance apres « sudo su » n'a ni PULSE_SERVER ni
+# XDG_RUNTIME_DIR, alors que le serveur de son (PulseAudio ou pipewire-pulse) tourne dans la
+# session de l'utilisateur : pactl ne trouvait rien et le barreau tombait en ECHEC sur un banc
+# dont la voix passait (run du 28/12, 14/15). On cherche donc la socket de la session :
+# celle de l'utilisateur de sudo d'abord, puis toute socket sous /run/user. La premiere qui
+# repond est exportee (avec son cookie s'il est lisible), pour pactl, parecord et paplay.
+# Un PULSE_SERVER deja pose n'est jamais remplace : s'il est muet, c'est un echec a dire.
+voix_pulse() {
+    pactl info >/dev/null 2>&1 && return 0
+    [ -z "${PULSE_SERVER:-}" ] || return 1
+    local s uid home cookie cand=()
+    [ -n "${SUDO_UID:-}" ] && cand+=("/run/user/$SUDO_UID/pulse/native")
+    if [ -n "${SUDO_USER:-}" ] && uid="$(id -u "$SUDO_USER" 2>/dev/null)"; then cand+=("/run/user/$uid/pulse/native"); fi
+    for s in /run/user/*/pulse/native; do cand+=("$s"); done
+    for s in "${cand[@]}"; do
+        [ -S "$s" ] || continue
+        uid="${s#/run/user/}"; uid="${uid%%/*}"
+        home="$(getent passwd "$uid" 2>/dev/null | cut -d: -f6)"
+        cookie="${PULSE_COOKIE:-${home:+$home/.config/pulse/cookie}}"
+        if [ -n "$cookie" ] && [ -r "$cookie" ] && PULSE_SERVER="unix:$s" PULSE_COOKIE="$cookie" pactl info >/dev/null 2>&1; then
+            export PULSE_SERVER="unix:$s" PULSE_COOKIE="$cookie"
+        elif PULSE_SERVER="unix:$s" pactl info >/dev/null 2>&1; then
+            export PULSE_SERVER="unix:$s"
+        else
+            continue
+        fi
+        say "serveur de son de la session uid $uid : PULSE_SERVER=$PULSE_SERVER"
+        return 0
+    done
+    return 1
+}
 mod_run() {
     local py=/root/.env/bin/python3 ton="$OUT/voix-ton-1khz.wav" rec="$OUT/voix-retour.raw" ana="$OUT/voix-analyse.txt"
-    pactl info >/dev/null 2>&1 || { verdict voix ECHEC "PulseAudio injoignable (PULSE_SERVER=${PULSE_SERVER:-?})"; return; }
+    voix_pulse || { verdict voix ECHEC "PulseAudio injoignable (PULSE_SERVER=${PULSE_SERVER:-? ; aucune session sous /run/user : PULSE_SERVER=unix:/run/user/<uid>/pulse/native})"; return; }
     pactl list short sinks | grep -qw gsm_mic && pactl list short sources | grep -qw gsm_audio.monitor \
         || { verdict voix ECHEC "sinks gsm_mic / gsm_audio absents (scripts/audio-chain.sh)"; return; }
     $py - "$ton" <<'PY'
