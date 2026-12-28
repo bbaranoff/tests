@@ -18,7 +18,7 @@ campagne_run() {
     # --4g, --multi, --ms2, --data, --legacy, --stop-after... restent et sont joues dans chaque mode.
     for a in "${ARGS[@]}"; do
         case "$a" in
-            --campagne|--full|--all|--2g|--grgsm|--dsp|--bts|--bts-classique|--bts-classic|--ms-magnetite|--restart|--continue) ;;
+            --campagne|--full|--all|--2g|--deux-fois|--2x|--grgsm|--dsp|--bts|--bts-classique|--bts-classic|--ms-magnetite|--restart|--continue) ;;
             # [2026-12-28] avec dsp-rom-ti / dsp-rom-free dans les modes, la ROM est fixee mode
             # par mode : une --rom-* de la ligne de commande la contredirait.
             --rom-ti|--rom-free|--rom-libre) case " $modes " in *" dsp-rom-"*) ;; *) extra+=("$a") ;; esac ;;
@@ -41,10 +41,11 @@ campagne_run() {
         rapport_live running
         # [2026-12-28] dsp-rom-ti / dsp-rom-free : le mode dsp, une fois par ROM. Le nom de
         # campagne (BANC_CAMPAGNE_NOM) garde les deux runs distincts : lien, journal, colonne.
-        case "$mode" in
+        # [2026-12-28] <mode>-bis (--deux-fois) : le meme mode, rejoue a l'identique.
+        case "${mode%-bis}" in
             dsp-rom-ti)   margs=(--dsp --rom-ti) ;;
             dsp-rom-free) margs=(--dsp --rom-free) ;;
-            *)            margs=("--$mode") ;;
+            *)            margs=("--${mode%-bis}") ;;
         esac
         QMD_WORKER=0 BANC_CAMPAGNE_DIR="$dir" BANC_CAMPAGNE_NOM="$mode" BANC_COULEUR="$coul" BANC_LARGEUR="$LARGEUR" bash "$TESTS/banc-max.sh" "${margs[@]}" --restart --continue "${extra[@]}" 2>&1 | tee "$dir/$mode.log"
         rc=${PIPESTATUS[0]}
@@ -102,6 +103,22 @@ campagne_run() {
     if [ -z "$pypdf" ]; then say "PDF non produit : aucun python avec reportlab (apt install python3-reportlab)"
     elif "$pypdf" "$TESTS/rapport.py" "$dir" > "$dir/rapport-pdf.log" 2>&1; then say "PDF     : $dir/rapport.pdf"
     else say "PDF non produit (voir $dir/rapport-pdf.log)"; fi
+    # [2026-12-28] --deux-fois : le diff de chaque mode avec son double. Deux runs du banc ne
+    # sont pas identiques a l'octet (horodatages, trames, ARM a la vitesse de l'hote) : ce
+    # sont les verdicts de l'echelle et de la couverture qui doivent se repeter (comparer.sh).
+    local diff_ko=0 rcd
+    for mode in $modes; do
+        case "$mode" in *-bis) ;; *) continue ;; esac
+        if [ -s "$dir/${mode%-bis}/verdict.txt" ] && [ -s "$dir/$mode/verdict.txt" ]; then
+            bash "$TESTS/comparer.sh" "$dir/${mode%-bis}" "$dir/$mode" "${mode%-bis}" "$mode" > "$dir/comparaison-${mode%-bis}.txt" 2>&1; rcd=$?
+        else
+            echo "comparaison impossible : un des deux runs (${mode%-bis}, $mode) n'a pas de verdict.txt" > "$dir/comparaison-${mode%-bis}.txt"; rcd=2
+        fi
+        echo; cat "$dir/comparaison-${mode%-bis}.txt"
+        { echo; cat "$dir/comparaison-${mode%-bis}.txt"; } >> "$dir/rapport.txt"
+        if [ "$rcd" = 0 ]; then say "${G}${mode%-bis} : deux runs, memes verdicts${Z} ($dir/comparaison-${mode%-bis}.txt)"
+        else diff_ko=1; say "${R}${mode%-bis} : les deux runs ne rendent pas les memes verdicts${Z} ($dir/comparaison-${mode%-bis}.txt)"; fi
+    done
     rapport_finaliser finished
     RAPPORT_DEBUT=""
     # Le dossier en ligne : la campagne et ses runs (liens resolus, os.walk ne les
@@ -111,5 +128,6 @@ campagne_run() {
     # Code de retour : 0 seulement si CHAQUE mode a rendu 0.
     local ok=0
     for mode in $modes; do [ "$(cat "$dir/$mode.rc" 2>/dev/null)" = 0 ] || ok=1; done
+    [ "$diff_ko" = 1 ] && ok=1      # --deux-fois : des verdicts qui ne se repetent pas font echouer la campagne
     return $ok
 }

@@ -120,7 +120,7 @@ def lire_campagne(d):
     runs = []
     # [2026-10-26] N modes : chaque lien <mode>/ du dossier de campagne pointe vers un run
     # (grgsm, dsp, bts, bts-classique, ms-magnetite...). L'ordre canonique d'abord, le reste apres.
-    ordre = ["grgsm", "dsp", "dsp-rom-ti", "dsp-rom-free", "bts", "bts-classique", "ms-magnetite"]
+    ordre = ["grgsm", "dsp", "dsp-bis", "dsp-rom-ti", "dsp-rom-ti-bis", "dsp-rom-free", "dsp-rom-free-bis", "bts", "bts-classique", "ms-magnetite"]
     liens = [p for p in d.iterdir() if p.is_symlink() and (p / "verdict.txt").exists()]
     liens.sort(key=lambda p: (ordre.index(p.name) if p.name in ordre else len(ordre), p.name))
     for lien in liens:

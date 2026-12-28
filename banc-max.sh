@@ -55,6 +55,12 @@
 #                                       libre, bts, bts-classique, ms-magnetite),
 #                                       chacune jusqu'au bout, avec
 #                                       --4g --multi --ms2 --data --legacy
+#     banc-max.sh --2g --deux-fois      chaque mode de la campagne est joue DEUX fois (le
+#                                       second s'appelle <mode>-bis), puis les deux runs sont
+#                                       compares : verdicts de l'echelle et de la couverture.
+#                                       Echec de la campagne s'ils different. Seul, --deux-fois
+#                                       joue deux fois le mode demande (ou dsp).
+#     banc-max.sh --diff <run A> <run B>  le diff de deux runs deja faits (comparer.sh)
 #     banc-max.sh --2g                  LA 2G QUI DEMARRE PAR OSMO-ALL : le DSP joue DEUX
 #                                       fois (ROM TI puis ROM libre), chacun redemarre et
 #                                       pousse jusqu'au bout, avec --ms2 --data --legacy.
@@ -149,7 +155,7 @@ _stop() {
 }
 trap _stop INT TERM
 
-ONLY=""; SKIP=""; CAMPAGNE=0; ASK_GRGSM=0; ASK_DSP=0; FULL=0; ALL=0; DEUXG=0; STOP=0; ARGS=("$@")
+ONLY=""; SKIP=""; CAMPAGNE=0; ASK_GRGSM=0; ASK_DSP=0; FULL=0; ALL=0; DEUXG=0; DEUXFOIS=0; STOP=0; ARGS=("$@")
 # Les modes que joue une campagne, dans l'ordre (--campagne, --full : grgsm puis dsp ; --all : les cinq).
 MODES_CAMPAGNE="${MODES_CAMPAGNE:-grgsm dsp}"
 while [ $# -gt 0 ]; do
@@ -160,6 +166,9 @@ while [ $# -gt 0 ]; do
         --full)       FULL=1 ;;
         --all)        ALL=1 ;;
         --2g)         DEUXG=1 ;;
+        # [2026-12-28] chaque mode de la campagne joue deux fois, et le diff des deux runs (comparer.sh)
+        --deux-fois|--2x) DEUXFOIS=1 ;;
+        --diff)       exec bash "$TESTS/comparer.sh" "${2:?--diff <run A> <run B>}" "${3:?--diff <run A> <run B>}" ;;
         # [2026-12-28] la ROM du DSP : celle de TI ou la ROM libre (options d'osmo-all). Voir lib_init.
         --rom-ti)     BANC_ROM=ti ;;
         --rom-free|--rom-libre) BANC_ROM=libre ;;
@@ -275,6 +284,19 @@ if [ "$ASK_GRGSM" = 1 ] && [ "$ASK_DSP" = 1 ]; then CAMPAGNE=1; MODE=""; fi
 # campagne grgsm puis dsp se demande desormais explicitement : --campagne.
 if [ "$CAMPAGNE" = 0 ] && [ -z "$MODE" ] && [ -z "$ONLY" ] && [ "$RESTART" = 0 ]; then
     MODE=dsp; RESTART=1; CONTINUE=1
+fi
+# [2026-12-28] --deux-fois : chaque mode de la campagne est suivi de son double « <mode>-bis »,
+# que _campagne.sh joue avec les memes options puis compare au premier (comparer.sh). Sans
+# campagne demandee, c'est le mode en cours (dsp par defaut, avec sa ROM) qui est joue deux fois.
+if [ "$DEUXFOIS" = 1 ]; then
+    if [ "$CAMPAGNE" = 0 ]; then
+        CAMPAGNE=1; MODES_CAMPAGNE="${MODE:-dsp}"
+        if [ "$MODES_CAMPAGNE" = dsp ]; then
+            case "${BANC_ROM:-}" in ti) MODES_CAMPAGNE=dsp-rom-ti ;; libre) MODES_CAMPAGNE=dsp-rom-free ;; esac
+        fi
+    fi
+    _m2=""; for _m in $MODES_CAMPAGNE; do _m2="$_m2 $_m $_m-bis"; done
+    MODES_CAMPAGNE="${_m2# }"
 fi
 if [ "$CAMPAGNE" = 1 ]; then . "$TESTS/modules/_campagne.sh"; campagne_run; exit $?; fi
 
