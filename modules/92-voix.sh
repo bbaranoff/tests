@@ -160,10 +160,16 @@ PY
     # croyait l'annonce finie et injectait le ton pendant qu'elle jouait (run de 20:34 :
     # « rms silence=3293 », raie a 330 Hz, c'etait la voix d'Asterisk). Deux silences de
     # suite ne valent fin d'annonce qu'apres avoir entendu quelque chose ; si rien ne vient
-    # en VOIX_ATTENTE_DEBUT_S (defaut 14 s), il n'y a pas d'annonce et on mesure.
-    local w silence=0 rmsv entendu=0 debut="${VOIX_ATTENTE_DEBUT_S:-14}"
+    # en VOIX_ATTENTE_DEBUT_S, on mesure quand meme.
+    # LA SONDE PEUT ETRE AVEUGLE (run de 20:47, les deux ROM : « aucun son descendant en
+    # 14s », puis 3749 de rms a 246 Hz dans la reference : la fin de l'annonce). Sans
+    # --latency-msec le serveur de son livre l'enregistrement par gros blocs ; une sonde de
+    # 2 s peut finir avant le premier et lire un fichier vide. Deux parades : les sondes et
+    # les enregistrements demandent 50 ms, et l'attente sans rien entendre couvre l'annonce
+    # entiere (22 s de demo-echotest + marge = 26 s par defaut) au lieu de 14 s.
+    local w silence=0 rmsv entendu=0 debut="${VOIX_ATTENTE_DEBUT_S:-26}"
     for w in $(seq 1 "${VOIX_ATTENTE_ANNONCE_S:-30}"); do
-        timeout --foreground 2 parecord --volume=65536 --device="$HP.monitor" --rate=8000 --channels=1 --format=s16le --raw "$OUT/voix-sonde.raw" 2>/dev/null
+        timeout --foreground 2 parecord --latency-msec=50 --volume=65536 --device="$HP.monitor" --rate=8000 --channels=1 --format=s16le --raw "$OUT/voix-sonde.raw" 2>/dev/null
         rmsv="$($py - "$OUT/voix-sonde.raw" <<'PY2'
 import sys, numpy as np
 x=np.fromfile(sys.argv[1],dtype='<i2').astype(float)
@@ -188,9 +194,9 @@ PY2
     # l'arrivee du ton dans les deux enregistrements (pas de 20 ms), plus « meilleure fenetre - 3 s »
     # qui ajoutait jusqu'a 2 s (6,0 s annoncees pour 4,5 s reelles, run 12:12).
     local mic="$OUT/voix-micro.raw"
-    timeout --foreground "$REC_S" parecord --volume=65536 --device="$HP.monitor" --rate=8000 --channels=1 --format=s16le --raw "$rec" &
+    timeout --foreground "$REC_S" parecord --latency-msec=50 --volume=65536 --device="$HP.monitor" --rate=8000 --channels=1 --format=s16le --raw "$rec" &
     local prec=$!
-    timeout --foreground "$REC_S" parecord --volume=65536 --device="$MIC.monitor" --rate=8000 --channels=1 --format=s16le --raw "$mic" &
+    timeout --foreground "$REC_S" parecord --latency-msec=50 --volume=65536 --device="$MIC.monitor" --rate=8000 --channels=1 --format=s16le --raw "$mic" &
     local pmic=$!
     sleep 3                                   # 3 s de silence : la reference
     timeout --foreground 6 paplay --volume=65536 --device="$MIC" "$ton"  # 4 s de ton dans le micro
