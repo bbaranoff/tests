@@ -54,6 +54,9 @@
 #                                       couches 1 (grgsm, dsp, bts, bts-classique,
 #                                       ms-magnetite), chacune jusqu'au bout, avec
 #                                       --4g --multi --ms2 --data --legacy
+#     banc-max.sh --2g                  TOUTE LA 2G : comme --all (les cinq couches 1,
+#                                       --multi --ms2 --data --legacy) mais SANS la 4G.
+#                                       « --2g --4g » revient a --all
 #     banc-max.sh --bts                 Magnetite par l'air : le Calypso de QEMU est le
 #                                       TRX de la BTS#0, le C139 Magnetite (firmware TI)
 #                                       est l'instance 2 (start-native --bts --ms-magnetite)
@@ -137,7 +140,7 @@ _stop() {
 }
 trap _stop INT TERM
 
-ONLY=""; SKIP=""; CAMPAGNE=0; ASK_GRGSM=0; ASK_DSP=0; FULL=0; ALL=0; STOP=0; ARGS=("$@")
+ONLY=""; SKIP=""; CAMPAGNE=0; ASK_GRGSM=0; ASK_DSP=0; FULL=0; ALL=0; DEUXG=0; STOP=0; ARGS=("$@")
 # Les modes que joue une campagne, dans l'ordre (--campagne, --full : grgsm puis dsp ; --all : les cinq).
 MODES_CAMPAGNE="${MODES_CAMPAGNE:-grgsm dsp}"
 while [ $# -gt 0 ]; do
@@ -147,6 +150,7 @@ while [ $# -gt 0 ]; do
         --dsp)        MODE=dsp; ASK_DSP=1 ;;
         --full)       FULL=1 ;;
         --all)        ALL=1 ;;
+        --2g)         DEUXG=1 ;;
         # [2026-10-26] les trois montages Magnetite (firmware TI, pilote au clavier) : voir _lib.sh lib_init
         --bts)        MODE=bts ;;
         --bts-classique|--bts-classic) MODE=bts-classique ;;
@@ -208,9 +212,14 @@ fi
 # sont deposees dans ARGS parce que la campagne ne transmet a chaque mode que ce qui s'y
 # trouve (sinon « SAUTE sans --4g/--multi/--ms2... »). Elle retire elle-meme --all et
 # les noms de modes (voir _campagne.sh), sans quoi chaque fils relancerait une campagne.
-if [ "$ALL" = 1 ]; then
+# [2026-12-28] --2g = la meme campagne SANS la 4G : tout ce que le banc sait faire en 2G
+# (les cinq couches 1, l'inter-operateur SS7, MS#2, le GPRS, l'ancienne suite), et rien
+# d'Open5GS/srsRAN. --4g n'est pas depose : le barreau 4g rend « SAUTE sans --4g ». Ecrire
+# « --2g --4g » le remet (il est alors dans ARGS), ce qui revient a --all.
+if [ "$ALL" = 1 ] || [ "$DEUXG" = 1 ]; then
     CAMPAGNE=1; MODES_CAMPAGNE="grgsm dsp bts bts-classique ms-magnetite"
-    for o in --4g --multi --ms2 --data --legacy; do
+    OPTS_TOUT="--multi --ms2 --data --legacy"; [ "$ALL" = 1 ] && OPTS_TOUT="--4g $OPTS_TOUT"
+    for o in $OPTS_TOUT; do
         liste_contient "$(IFS=,; echo "${ARGS[*]}")" "$o" || ARGS+=("$o")
     done
 fi

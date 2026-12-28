@@ -1,6 +1,6 @@
 #!/bin/bash
 # _campagne.sh — plusieurs modes a la suite, jusqu'a l'appel, et un rapport
-# qui les met cote a cote. Charge par banc-max.sh --campagne, --full, --all.
+# qui les met cote a cote. Charge par banc-max.sh --campagne, --full, --all, --2g.
 # [2026-10-26] N modes : la liste est MODES_CAMPAGNE (banc-max.sh : « grgsm dsp »
 # par defaut, les cinq couches 1 avec --all). Les liens <mode>/ du dossier de
 # campagne pointent vers les runs ; rapport.py les lit tous.
@@ -18,7 +18,7 @@ campagne_run() {
     # --4g, --multi, --ms2, --data, --legacy, --stop-after... restent et sont joues dans chaque mode.
     for a in "${ARGS[@]}"; do
         case "$a" in
-            --campagne|--full|--all|--grgsm|--dsp|--bts|--bts-classique|--bts-classic|--ms-magnetite|--restart|--continue) ;;
+            --campagne|--full|--all|--2g|--grgsm|--dsp|--bts|--bts-classique|--bts-classic|--ms-magnetite|--restart|--continue) ;;
             *) extra+=("$a") ;;
         esac
     done
