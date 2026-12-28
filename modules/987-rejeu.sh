@@ -37,10 +37,24 @@ rejeu_trouver() {   # -> REJEU_BIN, REJEU_ROM, REJEU_ENV, REJEU_D_OU
             [ -n "$a" ] && [ -x "$a" ] && { REJEU_BIN="$a"; break; }
         done
     fi
-    if [ -z "$REJEU_ROM" ] && [ "${BANC_ROM:-}" = libre ] && [ -s /opt/GSM/c54x_exe/rom-libre/images/calypso_dsp.PROM0.bin ]; then
-        REJEU_ROM=/opt/GSM/c54x_exe/rom-libre/images
+    # [2026-12-28] SANS DSP EN MARCHE, IL FAUT TROUVER LA ROM. c54x_exe la cherche dans /opt/GSM, ou un
+    # banc installe par paquets n'a rien : « ROM missing: /opt/GSM/calypso_dsp.PROM0.bin », et il
+    # tourne quand meme, a vide, jusqu'a « NO SB » (runs du 28/12 a 22:31 et 22:51). On cherche donc
+    # la ou dspcon range la ROM de TI (~/.cache/dspcon/rom) et ou le paquet pose la ROM libre.
+    if [ -z "$REJEU_ROM" ]; then
+        local ti=("${DSPCON_ROM_TI:-}" "${HOME:-/root}/.cache/dspcon/rom" /root/.cache/dspcon/rom "${GSM_ROOT:-/opt/GSM}" /opt/GSM/c54x_exe/rom)
+        local libre=(/opt/GSM/c54x_exe/rom-libre/images /usr/share/c54x_exe/rom-libre/images /usr/local/share/c54x_exe/rom-libre/images)
+        local cands=()
+        case "${BANC_ROM:-}" in
+            ti)    cands=("${ti[@]}") ;;
+            libre) cands=("${libre[@]}") ;;
+            *)     cands=("${ti[@]}" "${libre[@]}") ;;
+        esac
+        for a in "${cands[@]}"; do
+            [ -n "$a" ] && [ -s "$a/calypso_dsp.PROM0.bin" ] && { REJEU_ROM="$a"; break; }
+        done
     fi
-    [ -n "$REJEU_D_OU" ] || REJEU_D_OU="pas de DSP en marche : binaire et ROM par defaut"
+    [ -n "$REJEU_D_OU" ] || REJEU_D_OU="pas de DSP en marche : binaire installe, ROM cherchee sur le disque"
     [ -n "$REJEU_BIN" ] && [ -x "$REJEU_BIN" ]
 }
 
@@ -50,8 +64,11 @@ rejeu_fond() { grep -a -E '^  (FB[0-9]|SB[0-9]|SBcmd|SBresp)|^  (frames played|F
 mod_run() {
     local n passes="${REJEU_PASSES:-2}" trames="${REJEU_TRAMES:-4000}" bsic="${REJEU_BSIC:-7}" rc f v nom_rom diff1 t0 dt
     rejeu_trouver || { verdict rejeu SAUTE "c54x_exe introuvable (REJEU_C54X=/chemin/c54x_exe)"; return; }
+    if [ -z "$REJEU_ROM" ] || [ ! -s "$REJEU_ROM/calypso_dsp.PROM0.bin" ]; then
+        verdict rejeu SAUTE "aucune ROM${BANC_ROM:+ $BANC_ROM} trouvee${REJEU_ROM:+ dans $REJEU_ROM} (calypso_dsp.PROM0.bin) : REJEU_ROM_DIR=/dossier, ou lancer le banc"; return
+    fi
     case "$passes" in ''|*[!0-9]*|0) passes=2 ;; esac
-    nom_rom="${REJEU_ROM:-par defaut de c54x_exe}"
+    nom_rom="${REJEU_ROM:-?}"
     say "rejeu : $REJEU_BIN --rejouer, ROM $nom_rom, $trames trames max, BSIC $bsic ($REJEU_D_OU)"
     for n in $(seq 1 "$passes"); do
         f="$OUT/rejeu-$n.txt"; t0="$(date +%s)"
@@ -61,6 +78,9 @@ mod_run() {
         rc=$?; dt=$(( $(date +%s) - t0 ))
         v="$(grep -a '^  VERDICT' "$f" | tail -1 | sed 's/^ *//')"
         say "passe $n : ${v:-aucune ligne VERDICT} (code $rc, ${dt}s)"
+        if grep -a -q "ROM missing" "$f"; then
+            verdict rejeu ECHEC "passe $n : $(grep -a -m1 'ROM missing' "$f" | cut -c1-100) -> rejeu-$n.txt"; return
+        fi
         if [ "$rc" = 124 ]; then verdict rejeu ECHEC "passe $n : pas fini en 120 s -> rejeu-$n.txt"; return; fi
         if [ -z "$v" ]; then
             verdict rejeu ECHEC "passe $n : c54x_exe n'a pas rendu de verdict (code $rc) : $(tail -1 "$f" | cut -c1-90) -> rejeu-$n.txt"; return
