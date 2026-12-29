@@ -1,5 +1,7 @@
 """couche 1 grgsm — gr-gsm dans QEMU (qosmo calypso_l1_grgsm.c) et le pont (pont.py).
-Motifs = les chaines que ces programmes ecrivent."""
+Motifs = les chaines que ces programmes ecrivent. [2026-12-29] qosmo ecrit en anglais
+(« gr-gsm sync: », « dedicated channel SDCCH », « A5/1 ciphering active ») sur sa sortie
+d'erreur, que banc.text("qemu") lit en plus de qosmocon.log ; les anciennes chaines restent admises."""
 import re
 
 import pytest
@@ -21,8 +23,8 @@ def test_backend_grgsm_annonce():
 
 def test_synchro_fb_sb():
     banc.require_log("qemu")
-    ln = banc.last("qemu", r"synchro gr-gsm : ARFCN=")
-    assert ln, "pas de « synchro gr-gsm : ARFCN=... BSIC=... » : FB/SB non decodes"
+    ln = banc.last("qemu", r"synchro gr-gsm : ARFCN=|gr-gsm sync: ARFCN=")
+    assert ln, "pas de « gr-gsm sync: ARFCN=... BSIC=... » : FB/SB non decodes"
     assert re.search(r"BSIC=\d+", ln), ln
 
 
@@ -52,12 +54,12 @@ def test_immediate_assignment_vu():
 
 def test_canal_dedie_sdcch():
     banc.require_log("qemu")
-    assert banc.count("qemu", r"canal dedie SDCCH") >= 1, "aucun canal dedie SDCCH ouvert cote QEMU"
+    assert banc.count("qemu", r"canal dedie SDCCH|dedicated channel SDCCH") >= 1, "aucun canal dedie SDCCH ouvert cote QEMU"
 
 
 def test_chiffrement_a5_publie_et_confirme():
     banc.require_log("qemu")
-    assert banc.count("qemu", r"chiffrement A5/") >= 1, "Kc jamais publie par le firmware"
+    assert banc.count("qemu", r"chiffrement A5/|A5/\d ciphering active") >= 1, "Kc jamais publie par le firmware"
     if banc.log("pont"):
         assert banc.count("pont", r"chiffrement descendant confirme par la BTS") >= 1, "le pont n'a pas vu la BTS chiffrer"
 
