@@ -50,7 +50,8 @@ mod_run() {
         say "start-multi.sh --align : identite du natif avant son demarrage"
         ( cd "$REPO" && OSMO_NO_TERM=1 ./launch/start-multi.sh --align ) >"$OUT/align-multi.log" 2>&1
     fi
-    if [ "$MODE" = dsp ]; then
+    if [ "$MODE" = dsp ] || [ "$MODE" = grgsm ]; then
+        # [2026-12-29] grgsm aussi : osmo-all --no-rom pbx.
         # [2026-12-09] la pile DSP se lance par osmo-all (start-native.sh n'existe plus) :
         # interface, osmocom, pbx, puis dspcon, qosmocon et mobile dans la session tmux osmo-all.
         say "osmo-all ${START_OPT[*]}, sans attache"
@@ -83,7 +84,7 @@ mod_run() {
     fi
     say "coeur joignable apres ${i}s ; 20 s de plus pour la couche 1"; sleep 20
     if [ "$MULTI" != 1 ]; then
-        verdict demarrage OK "arret complet, puis $([ "$MODE" = dsp ] && echo osmo-all || echo start-native.sh) ${START_OPT[*]} : coeur en ${i}s"; return
+        verdict demarrage OK "arret complet, puis $(case "$MODE" in dsp|grgsm) echo osmo-all ;; *) echo start-native.sh ;; esac) ${START_OPT[*]} : coeur en ${i}s"; return
     fi
     # ── --multi : les conteneurs op2/op3 et le hub inter-STP, SEULEMENT ici ──
     # start-multi.sh raccorde l'op 1 natif (deja debout) et lance le reste par

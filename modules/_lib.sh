@@ -272,8 +272,12 @@ lib_init() {
     fi
     [ -z "$MODE" ] && MODE=grgsm
     case "$MODE" in
-        grgsm) MOB_VTY=4247; MOB_CFG=/root/.osmocom/bb/mobile.cfg; START_OPT=(--grgsm)
-               L1_REQ=(qemu-system-arm osmocon); L1_INFO=("pont/pont.py" grgsm_exe fake_trx trxcon) ;;
+        grgsm) # [2026-12-29] osmo-all --no-rom (start-native.sh n'existe plus ici) : interface --grgsm
+               # (pont.py), osmocom, qosmocon -D none (couche 1 gr-gsm de QEMU), mobile en gapk.
+               MOB_VTY=4247; MOB_CFG=/root/.osmocom/bb/mobile.cfg; START_OPT=(--no-rom pbx)
+               [ -r /root/.osmocom/bb/mobile_grgsm.cfg ] && MOB_CFG=/root/.osmocom/bb/mobile_grgsm.cfg
+               L1_REQ=(qosmocon qemu-system-arm "pont/pont.py"); L1_INFO=(grgsm_exe fake_trx trxcon)
+               DSPDIR="$OSMO_ALL_LOGS" ;;
         dsp)   # [2026-12-09] montage osmo-all : interface, osmocom, dspcon (c54x_exe --arm sur la ROM),
                # qosmocon (QEMU + romload + socket L2, plus d'osmocon), mobile -c ~/.osmocom/bb/mobile.cfg.
                MOB_VTY=4247; MOB_CFG=/root/.osmocom/bb/mobile.cfg; START_OPT=(pbx)
@@ -333,7 +337,9 @@ lib_init() {
 log_de() {   # $1 = dsp|qemu|osmocon|mobile|pont
     local c best="" nom="$1"
     # osmo-all : le DSP et le pont ecrivent dans dspcon.log, QEMU (qosmocon, sans osmocon) dans qosmocon.log
-    if [ "$MODE" = dsp ]; then
+    # [2026-12-29] grgsm passe aussi par osmo-all, sans DSP : un dspcon.log present est celui d'un autre run
+    [ "$MODE" = grgsm ] && [ "$1" = dsp ] && return
+    if [ "$MODE" = dsp ] || [ "$MODE" = grgsm ]; then
         case "$1" in dsp|pont) nom=dspcon ;; qemu|osmocon) nom=qosmocon ;; esac
         # [2026-12-28] le pont est « interface » : il ecrit son journal a lui (interface : $INTERFACE_RUN/pont.log),
         # pas dans dspcon.log. Lu dans dspcon.log, 8 lignes de la couverture (IMMEDIATE ASSIGNMENT, ASSIGNMENT
@@ -367,7 +373,7 @@ lib_collecte() {
     fi
     if [ "$STOP_AFTER" = 1 ]; then
         say "arret de la pile (--stop-after)"
-        if [ "$MODE" = dsp ]; then osmo-all stop >"$OUT/stop-after.log" 2>&1
+        if [ "$MODE" = dsp ] || [ "$MODE" = grgsm ]; then osmo-all stop >"$OUT/stop-after.log" 2>&1
         else ( cd "$REPO" && CALYPSO_NO_ATTACH=1 ./start-native.sh --stop ) >"$OUT/stop-after.log" 2>&1; fi
     fi
 }
