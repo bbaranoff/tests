@@ -466,7 +466,7 @@ pytest_famille() {   # $1 = famille (infra...), $2 = expression -m, [$3 = repert
     ( cd "$TESTS/pytest" && \
       PATH="$TESTS/pytest/bin:$PATH" CALYPSO_CONTAINER=local CALYPSO_MODE="$MODE" CALYPSO_MODE_TAG="$MODE" \
       CALYPSO_QEMU_LOG="$(log_de qemu)" CALYPSO_MOBILE_LOG="$(log_de mobile)" CALYPSO_OSMOCON_LOG="$(log_de osmocon)" \
-      CALYPSO_PONT_LOG="$(log_de pont)" \
+      CALYPSO_PONT_LOG="$(log_de pont)" CALYPSO_DSP_LOG="$(log_de dsp)" \
       CALYPSO_MON_SOCK="${mon:-/tmp/qemu-calypso-mon.sock}" CALYPSO_MOBILE_VTY="$MOB_VTY" CALYPSO_HOST_ROOT=/root \
       CALYPSO_TEST_OUT="$OUT/pytest/$fam" CALYPSO_HOST_PERSIST_DIR="" CALYPSO_SKIP_DIAG_BUNDLE=1 QEMU_TREE=/opt/GSM/qosmo \
       CALYPSO_PYTEST_PROGRESS="$OUT/pytest/$fam/.progress.json" CALYPSO_RENDER_PNG="${CALYPSO_RENDER_PNG:-0}" \

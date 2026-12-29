@@ -49,7 +49,27 @@ MODE = _detect_mode()
 # 4247 dans les deux modes (_lib.sh) : le 4347 du DSP faisait echouer pytest-mobile
 # sur une VTY muette alors que le mobile repondait sur 4247.
 MOB_VTY = int(os.environ.get("CALYPSO_MOBILE_VTY") or 4247)
-MOB_CFG = Path("/opt/GSM/c54x_exe/mobile_pont.cfg" if MODE == "dsp" else "/root/.osmocom/bb/mobile.cfg")
+
+
+def _mob_cfg() -> Path:
+    """[2026-12-29] The configuration the mobile really opened: CALYPSO_MOBILE_CFG (banc-max.sh),
+    else the -c of the running mobile (osmo-all: /tmp/osmo-all/mobile-*.cfg), else ~/.osmocom/bb."""
+    env = os.environ.get("CALYPSO_MOBILE_CFG")
+    if env and Path(env).is_file():
+        return Path(env)
+    r = subprocess.run(["pgrep", "-a", "-x", "mobile"], capture_output=True, text=True)
+    m = re.search(r" -c (\S+)", r.stdout)
+    if m and Path(m.group(1)).is_file():
+        return Path(m.group(1))
+    return Path("/root/.osmocom/bb/mobile.cfg")
+
+
+MOB_CFG = _mob_cfg()
+# [2026-12-29] osmo-all: the DSP writes dspcon.log, QEMU (qosmocon, no osmocon) qosmocon.log,
+# the bridge (« interface ») its own pont.log. Same map as log_de in modules/_lib.sh.
+OSMO_ALL = Path(os.environ.get("OSMO_ALL_LOGS") or "/tmp/osmo-all")
+OSMO_ALL_NOMS = {"dsp": "dspcon", "qemu": "qosmocon", "osmocon": "qosmocon"}
+INTERFACE_PONT = Path(os.environ.get("INTERFACE_RUN") or "/tmp/interface") / "pont.log"
 
 
 def logdir() -> Path | None:
@@ -60,17 +80,31 @@ def logdir() -> Path | None:
 def log(name: str) -> Path | None:
     """Le journal `name` (dsp, qemu, osmocon, mobile, pont, bts) pour ce mode :
     le plus recent des emplacements possibles, None s'il n'existe pas."""
-    if name == "pont":
-        return PONT_LOG if PONT_LOG.is_file() else None
-    cands = [DSPDIR / f"{name}.log"]
-    ld = logdir()
-    if ld:
-        cands.append(ld / f"{name}.log")
+    # [2026-12-29] the journal banc-max.sh names wins: the most recent of all candidates could be
+    # the leftover of another montage (/tmp/c54x-pont).
     env = os.environ.get(f"CALYPSO_{name.upper()}_LOG")
-    if env:
-        cands.insert(0, Path(env))
+    if env and Path(env).is_file() and Path(env).stat().st_size > 0:
+        return Path(env)
+    if name == "pont":
+        cands = [INTERFACE_PONT, PONT_LOG]
+    else:
+        cands = [DSPDIR / f"{name}.log", OSMO_ALL / f"{OSMO_ALL_NOMS.get(name, name)}.log"]
+        ld = logdir()
+        if ld:
+            cands.append(ld / f"{name}.log")
     ok = [p for p in cands if p.is_file() and p.stat().st_size > 0]
     return max(ok, key=lambda p: p.stat().st_mtime) if ok else None
+
+
+def qemu_stderr() -> Path | None:
+    """[2026-12-29] Where the running QEMU writes its own messages (its fd 2): under osmo-all that
+    is a qemu.log in the launch directory, not qosmocon.log."""
+    r = subprocess.run(["pgrep", "-o", "-f", "qemu-system-arm"], capture_output=True, text=True)
+    try:
+        p = Path(os.readlink(f"/proc/{r.stdout.split()[0]}/fd/2"))
+    except (IndexError, OSError):
+        return None
+    return p if p.is_file() else None
 
 
 def text(name: str, tail: int = 0) -> str:
@@ -78,6 +112,10 @@ def text(name: str, tail: int = 0) -> str:
     if not p:
         return ""
     t = ANSI.sub("", p.read_text(errors="replace"))
+    if name == "qemu":
+        q = qemu_stderr()
+        if q and q != p:
+            t += "\n" + ANSI.sub("", q.read_text(errors="replace"))
     if tail:
         t = "\n".join(t.splitlines()[-tail:])
     return t
