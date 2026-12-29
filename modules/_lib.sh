@@ -81,6 +81,24 @@ rapport_finaliser() {
     fi
 }
 
+# [2026-12-29] full_<date>.zip : TOUS les resultats d'un banc dans un seul fichier, pose dans
+# son dossier. Pour une campagne, les liens <mode>/ sont suivis : le zip contient les runs
+# eux-memes (verdicts, journaux, pytest, rapports), pas des liens morts une fois copie ailleurs.
+# Un full_*.zip deja la n'est pas remis dedans. ZIP_FULL=0 pour ne pas le produire ; un echec
+# ne change pas le verdict du banc.
+lib_zip_full() {   # $1 = dossier du run ou de la campagne, $2 = date, [$3 = zip a ecrire]
+    [ "${ZIP_FULL:-1}" = 0 ] && return 0
+    local d="$1" z="${3:-$1/full_$2.zip}"
+    [ -d "$d" ] || return 0
+    command -v zip >/dev/null 2>&1 || { say "full_$2.zip non produit : zip absent (apt install zip)"; return 0; }
+    rm -f -- "$z"
+    if ( cd "$(dirname "$d")" && zip -q -r "$z" "$(basename "$d")" -x '*/full_*.zip' ) > "$d/zip-full.log" 2>&1; then
+        say "resultats complets : $z ($(du -h "$z" | cut -f1))"
+    else
+        say "full_$2.zip non produit (voir $d/zip-full.log)"
+    fi
+}
+
 lib_dossier_run() {   # $1 = préfixe (banc-max ou banc-max-campagne)
     local racine="${BANC_OUT_ROOT:-/root}"
     STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -466,7 +484,7 @@ pytest_famille() {   # $1 = famille (infra...), $2 = expression -m, [$3 = repert
     ( cd "$TESTS/pytest" && \
       PATH="$TESTS/pytest/bin:$PATH" CALYPSO_CONTAINER=local CALYPSO_MODE="$MODE" CALYPSO_MODE_TAG="$MODE" \
       CALYPSO_QEMU_LOG="$(log_de qemu)" CALYPSO_MOBILE_LOG="$(log_de mobile)" CALYPSO_OSMOCON_LOG="$(log_de osmocon)" \
-      CALYPSO_PONT_LOG="$(log_de pont)" \
+      CALYPSO_PONT_LOG="$(log_de pont)" CALYPSO_DSP_LOG="$(log_de dsp)" \
       CALYPSO_MON_SOCK="${mon:-/tmp/qemu-calypso-mon.sock}" CALYPSO_MOBILE_VTY="$MOB_VTY" CALYPSO_HOST_ROOT=/root \
       CALYPSO_TEST_OUT="$OUT/pytest/$fam" CALYPSO_HOST_PERSIST_DIR="" CALYPSO_SKIP_DIAG_BUNDLE=1 QEMU_TREE=/opt/GSM/qosmo \
       CALYPSO_PYTEST_PROGRESS="$OUT/pytest/$fam/.progress.json" CALYPSO_RENDER_PNG="${CALYPSO_RENDER_PNG:-0}" \

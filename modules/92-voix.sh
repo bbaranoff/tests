@@ -58,16 +58,21 @@ voix_port_dsp_rendre() {
     VOIX_MODS=""; VOIX_FLUX=""
 }
 # Pose les deux puits et y deplace les flux du pont voix. Rend 1, raison dans VOIX_RAISON.
+# [2026-12-29] $1 = pid du mobile quand c'est LUI qui vocode (io-handler gapk) : ce sont alors
+# ses deux flux ALSA qui sont deplaces, pas ceux du pont voix (voir voix_mobile_gapk).
 voix_port_dsp_prendre() {
-    local run="${INTERFACE_RUN:-/tmp/interface}" vp idx pid org mu vo hp="" mic="" m
-    vp="$(cat "$run/voix.pid" 2>/dev/null)"
-    if [ -z "$vp" ] || ! kill -0 "$vp" 2>/dev/null; then
-        VOIX_RAISON="sinks gsm_mic / gsm_audio absents et pas de pont voix du DSP en marche ($run/voix.pid) : rien a mesurer"; return 1
+    local run="${INTERFACE_RUN:-/tmp/interface}" vp="${1:-}" qui="pont voix du DSP" idx pid org mu vo hp="" mic="" m
+    if [ -n "$vp" ]; then qui="gapk du mobile"
+    else
+        vp="$(cat "$run/voix.pid" 2>/dev/null)"
+        if [ -z "$vp" ] || ! kill -0 "$vp" 2>/dev/null; then
+            VOIX_RAISON="sinks gsm_mic / gsm_audio absents et pas de pont voix du DSP en marche ($run/voix.pid) : rien a mesurer"; return 1
+        fi
     fi
     while read -r idx pid org mu vo; do voix_descend_de "$pid" "$vp" && hp="$idx $org $mu $vo"; done < <(voix_flux sink-inputs)
     while read -r idx pid org mu vo; do voix_descend_de "$pid" "$vp" && mic="$idx $org $mu $vo"; done < <(voix_flux source-outputs)
     if [ -z "$hp" ] || [ -z "$mic" ]; then
-        VOIX_RAISON="pont voix du DSP (pid $vp) : flux $([ -z "$hp" ] && echo 'pacat ')$([ -z "$mic" ] && echo 'parec ')introuvable(s) au serveur de son (voix.log)"; return 1
+        VOIX_RAISON="$qui (pid $vp) : flux $([ -z "$hp" ] && echo 'de lecture ')$([ -z "$mic" ] && echo 'de capture ')introuvable(s) au serveur de son"; return 1
     fi
     trap voix_port_dsp_rendre EXIT; trap 'exit 143' TERM INT
     for m in banc_voix_mic banc_voix_hp; do
@@ -77,7 +82,7 @@ voix_port_dsp_prendre() {
     done
     VOIX_FLUX="hp $hp"$'\n'"mic $mic"
     if ! voix_pa move-sink-input "${hp%% *}" banc_voix_hp || ! voix_pa move-source-output "${mic%% *}" banc_voix_mic.monitor; then
-        VOIX_RAISON="les flux du pont voix n'ont pas pu etre deplaces (pactl move-*)"; voix_port_dsp_rendre; return 1
+        VOIX_RAISON="les flux du $qui n'ont pas pu etre deplaces (pactl move-*)"; voix_port_dsp_rendre; return 1
     fi
     # LE VOLUME NE COMPTE PAS. Les puits du barreau naissent a 100 %, mais les deux flux gardent
     # leur reglage en changeant de peripherique : son coupe ou a zero dans le melangeur, et le
@@ -85,8 +90,19 @@ voix_port_dsp_prendre() {
     # 100 % sans sourdine ; voix_port_dsp_rendre leur rend le reglage lu ci-dessus.
     voix_pa set-sink-input-mute "${hp%% *}" 0 2>/dev/null;       voix_pa set-sink-input-volume "${hp%% *}" 65536 2>/dev/null
     voix_pa set-source-output-mute "${mic%% *}" 0 2>/dev/null;   voix_pa set-source-output-volume "${mic%% *}" 65536 2>/dev/null
-    say "port voix du DSP (pont pid $vp) : flux pacat ${hp%% *} et parec ${mic%% *} deplaces sur les puits du barreau, a 100 %"
+    say "$qui (pid $vp) : flux de lecture ${hp%% *} et de capture ${mic%% *} deplaces sur les puits du barreau, a 100 %"
     return 0
+}
+# [2026-12-29] QUI VOCODE. Sans DSP (grgsm : osmo-all --no-rom) ou avec CALYPSO_VSP=0, c'est le
+# mobile : io-handler gapk, lecture et capture par ALSA -> PulseAudio. Le pont voix du DSP tourne
+# quand meme (« interface » le lance), muet : le barreau prenait SES flux et mesurait du silence
+# (run grgsm du 29/12, 13:05 : rms 0, raie 0 Hz, alors que l'appel etait ACTIVE). Rend le pid du
+# mobile quand sa configuration (-c) dit io-handler gapk ; ses flux n'existent que pendant l'appel.
+voix_mobile_gapk() {
+    local l pid cfg
+    l="$(pgrep -a -x mobile | head -1)"; pid="${l%% *}"
+    cfg="$(sed -n 's/.* -c \([^ ]*\).*/\1/p' <<<"$l")"
+    [ -n "$pid" ] && [ -r "$cfg" ] && grep -q '^[[:space:]]*io-handler gapk' "$cfg" && echo "$pid"
 }
 # [2026-12-28] ROOT SANS SESSION. banc-max lance apres « sudo su » n'a ni PULSE_SERVER ni
 # XDG_RUNTIME_DIR, alors que le serveur de son (PulseAudio ou pipewire-pulse) tourne dans la
@@ -132,10 +148,15 @@ mod_run() {
     voix_pulse || { verdict voix ECHEC "PulseAudio injoignable (PULSE_SERVER=${PULSE_SERVER:-? ; aucune session sous /run/user : PULSE_SERVER=unix:/run/user/<uid>/pulse/native})"; return; }
     # Les puits du pont audio s'ils existent (gapk sur l'hote, ou port voix branche dessus) ;
     # sinon le port voix du DSP, pris le temps de la mesure (voir l'en-tete).
-    local MIC=gsm_mic HP=gsm_audio chemin=""
+    local MIC=gsm_mic HP=gsm_audio chemin="" gapk_pid=""
     if ! { pactl list short sinks | grep -qw gsm_mic && pactl list short sources | grep -qw gsm_audio.monitor; }; then
-        voix_port_dsp_prendre || { verdict voix ECHEC "$VOIX_RAISON"; return; }
-        MIC=banc_voix_mic; HP=banc_voix_hp; chemin="port voix du DSP (vocodeur ROM) : "
+        gapk_pid="$(voix_mobile_gapk)"
+        if [ -n "$gapk_pid" ]; then chemin="gapk du mobile (vocodeur de l'hote) : "   # ses flux : une fois l'appel ACTIVE
+        else
+            voix_port_dsp_prendre || { verdict voix ECHEC "$VOIX_RAISON"; return; }
+            chemin="port voix du DSP (vocodeur ROM) : "
+        fi
+        MIC=banc_voix_mic; HP=banc_voix_hp
     fi
     $py - "$ton" <<'PY'
 import sys, wave, numpy as np
@@ -149,6 +170,10 @@ PY
     for i in $(seq 1 "$CALL_MAX"); do cc="$(cc_state)"; [ "$cc" = ACTIVE ] && { actif=1; break; }; sleep 1; done
     if [ "$actif" != 1 ]; then raccrocher >/dev/null; verdict voix ECHEC "appel vers $DEST jamais ACTIVE (CC ${cc:-aucune})"; return; fi
     sleep 2                                   # le TCH s'installe, gapk ouvre ses deux sens
+    if [ -n "$gapk_pid" ]; then                # [2026-12-29] les flux du mobile existent maintenant
+        for i in 1 2 3 4 5; do voix_port_dsp_prendre "$gapk_pid" && break; [ "$i" = 5 ] || sleep 1; done
+        [ -n "$VOIX_FLUX" ] || { raccrocher >/dev/null; verdict voix ECHEC "$VOIX_RAISON"; return; }
+    fi
     # [2026-09-30] L'EXTENSION 600 JOUE 22 s D'ANNONCE (demo-echotest) AVANT Echo().
     # Mesure sur l'appel de 10:54 : descendant = voix de l'annonce pendant 22 s,
     # ton injecte a +3 s donc jamais renvoye, puis Echo() renvoie fidelement ce

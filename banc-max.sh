@@ -421,4 +421,6 @@ rapport_finaliser finished
 RAPPORT_DEBUT=""
 # Lance par la campagne (QMD_WORKER=0) : c'est elle qui deploie, une fois.
 qmd_worker_maj "$OUT"
+# [2026-12-29] full_<date>.zip : tout le run. Sous une campagne, c'est elle qui le fait, une fois.
+[ -n "${BANC_CAMPAGNE_DIR:-}" ] || lib_zip_full "$OUT" "$STAMP"
 exit "$ECHECS"
