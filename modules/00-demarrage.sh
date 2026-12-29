@@ -16,7 +16,7 @@ arret_complet() {
     # redirige vers le journal), se relance dans un gnome-terminal — qui meurt sur DBus
     # sans rien faire. --stop, --align et le lancement ne laissaient que ce bruit, op2/op3
     # ne montaient jamais et les barreaux ss7/multi echouaient derriere.
-    [ "$MULTI" = 1 ] && ( cd "$REPO" && OSMO_NO_TERM=1 OSMO_NO_ATTACH=1 ./launch/start-multi.sh --stop ) >"$OUT/stop-multi.log" 2>&1
+    [ "$MULTI" = 1 ] && ( cd "$REPO" && OSMO_NO_TERM=1 OSMO_NO_ATTACH=1 "$(dem_lch)/start-multi.sh" --stop ) >"$OUT/stop-multi.log" 2>&1
     # [2026-12-09] osmo-all (dspcon + qosmocon + mobile dans tmux, osmocom, interface, pbx)
     command -v osmo-all >/dev/null && osmo-all stop >"$OUT/stop.log" 2>&1
     [ -x "$REPO/start-native.sh" ] && ( cd "$REPO" && CALYPSO_NO_ATTACH=1 ./start-native.sh --stop ) >>"$OUT/stop.log" 2>&1
@@ -38,6 +38,9 @@ arret_complet() {
     fi
     printf 'restes apres arret : %s\n' "${restes:-aucun}" >> "$OUT/stop.log"
 }
+# [2026-12-29] launch/ left the operator repository for the ss7 one (/opt/GSM/ss7/launch,
+# SS7_REPO to point elsewhere). The old place in $REPO is still read first.
+dem_lch() { local l="$REPO/launch"; [ -x "$l/start-multi.sh" ] || l="${SS7_REPO:-/opt/GSM/ss7}/launch"; printf '%s\n' "$l"; }
 mod_run() {
     if [ "$RESTART" != 1 ]; then verdict demarrage SAUTE "pile en cours reutilisee (pas de --restart)"; return; fi
     say "arret complet des deux montages (grgsm et dsp)"
@@ -48,7 +51,7 @@ mod_run() {
     # relancait par le bureau : une pile montee pour rien.
     if [ "$MULTI" = 1 ]; then
         say "start-multi.sh --align : identite du natif avant son demarrage"
-        ( cd "$REPO" && OSMO_NO_TERM=1 ./launch/start-multi.sh --align ) >"$OUT/align-multi.log" 2>&1
+        ( cd "$REPO" && OSMO_NO_TERM=1 "$(dem_lch)/start-multi.sh" --align ) >"$OUT/align-multi.log" 2>&1
     fi
     if [ "$MODE" = dsp ] || [ "$MODE" = grgsm ]; then
         # [2026-12-29] grgsm aussi : osmo-all --no-rom pbx.
@@ -93,7 +96,7 @@ mod_run() {
     # inter-op mesureraient notre impatience.
     local hub="${MULTI_HUB_NAME:-osmo-inter-stp}" op2=osmo-operator-2 j
     say "start-multi.sh, detache (OSMO_NO_ATTACH=1)"
-    ( cd "$REPO" && OSMO_NO_TERM=1 OSMO_KEEP_NATIF=1 OSMO_NO_ATTACH=1 OSMO_NONINTERACTIVE=1 ./launch/start-multi.sh $([ "$REBUILD" = 1 ] && echo --rebuild) ) > "$OUT/start-multi.log" 2>&1
+    ( cd "$REPO" && OSMO_NO_TERM=1 OSMO_KEEP_NATIF=1 OSMO_NO_ATTACH=1 OSMO_NONINTERACTIVE=1 "$(dem_lch)/start-multi.sh" $([ "$REBUILD" = 1 ] && echo --rebuild) ) > "$OUT/start-multi.log" 2>&1
     for j in $(seq 1 180); do
         docker exec "$op2" bash -c 'echo >/dev/tcp/127.0.0.1/4254' 2>/dev/null && break; sleep 1
     done

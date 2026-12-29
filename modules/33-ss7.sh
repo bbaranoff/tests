@@ -14,6 +14,9 @@ mod_titre() { echo "STP, M3UA, SCCP"; }
 # portee par CETTE machine et que rien n'ecoute en M3UA (SCTP 2908) : un hub
 # distant, ou deja en service, n'est jamais touche. --no-save : la table WAN
 # du noeud n'est pas reecrite. SS7_HUB_AUTO=0 coupe ce lancement.
+# [2026-12-29] launch/ left the operator repository for the ss7 one (/opt/GSM/ss7/launch,
+# SS7_REPO to point elsewhere). The old place in $REPO is still read first.
+ss7_lch() { local l="$REPO/launch"; [ -x "$l/start-interstp.sh" ] || l="${SS7_REPO:-/opt/GSM/ss7}/launch"; printf '%s\n' "$l"; }
 ss7_hub_auto() {
     [ "${SS7_HUB_AUTO:-1}" = 1 ] || return 0
     local cfg=/etc/osmocom/osmo-stp.cfg hub rctx node op
@@ -37,7 +40,7 @@ s.connect((sys.argv[1],2908))' "$hub" 2>/dev/null; then
     ip -4 -o addr show 2>/dev/null | awk '{split($4,a,"/"); print a[1]}' | grep -qxF "$hub" \
         || { say "hub SS7 $hub muet et distant : pas lance d'ici"; return 0; }
     say "hub SS7 $hub muet et local : start-interstp.sh --ip $hub --ops $op --ips \"$node:$hub\" --no-save"
-    ( cd "$REPO" && timeout --foreground 60 ./launch/start-interstp.sh --ip "$hub" --ops "$op" --ips "$node:$hub" --no-save ) \
+    ( cd "$REPO" && timeout --foreground 60 "$(ss7_lch)/start-interstp.sh" --ip "$hub" --ops "$op" --ips "$node:$hub" --no-save ) \
         > "$OUT/ss7-hub.txt" 2>&1 < /dev/null
     # L'ASP du STP local se reconnecte seul (client SCTP, reessais) : on lui laisse le temps.
     local i; for i in $(seq 1 20); do
@@ -94,7 +97,7 @@ ss7_clear_prohib() {
     autres="$(awk -v k="$rctx" '/^ *routing-key /{ if ($2 != k) print $2 }' "$hubcfg" 2>/dev/null | tr '\n' ' ')"
     if [ -n "${autres// }" ]; then
         say "hub SS7 $hub : table perimee (rctx $autres) - relance avec le noeud $node seul"
-        ( cd "$REPO" && timeout --foreground 60 ./launch/start-interstp.sh --ip "$hub" --ops "$op" --ips "$node:$hub" --no-save ) \
+        ( cd "$REPO" && timeout --foreground 60 "$(ss7_lch)/start-interstp.sh" --ip "$hub" --ops "$op" --ips "$node:$hub" --no-save ) \
             > "$OUT/ss7-hub-clear.txt" 2>&1 < /dev/null
     fi
     say "routes PROHIB dynamiques ($prohib) : redemarrage du STP local pour vider sa table"
