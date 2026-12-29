@@ -125,6 +125,8 @@ campagne_run() {
     # suit pas), rien des bancs precedents.
     local runs=("$dir"); for mode in $modes; do [ -L "$dir/$mode" ] && runs+=("$(readlink -f "$dir/$mode")"); done
     qmd_worker_maj "${runs[@]}"
+    # [2026-12-29] full_<date>.zip : la campagne et ses runs (liens <mode>/ suivis) en un fichier.
+    lib_zip_full "$dir" "$stamp"
     # Code de retour : 0 seulement si CHAQUE mode a rendu 0.
     local ok=0
     for mode in $modes; do [ "$(cat "$dir/$mode.rc" 2>/dev/null)" = 0 ] || ok=1; done
