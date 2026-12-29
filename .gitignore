@@ -5,3 +5,6 @@
 __pycache__/
 .pytest_cache/
 *.pyc
+
+# Sortie d'erreur de QEMU, posée dans le dossier d'où la pile est lancée.
+/qemu.log
