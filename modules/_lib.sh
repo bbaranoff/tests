@@ -27,13 +27,17 @@ declare -A RAPPORT_TITRES=()
 RAPPORT_DEBUT=""; RAPPORT_ACTIF=""
 IMSI=""; MSISDN=""
 
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+# [2026-12-28] BANC_COULEUR=1 force la couleur quand la sortie n'est pas un terminal : la
+# campagne lit chaque mode a travers « tee », et ses runs sortaient en noir et blanc. Elle
+# pose BANC_COULEUR et BANC_LARGEUR pour ses fils, puis retire les codes du journal.
+# NO_COLOR garde le dernier mot.
+if { [ -t 1 ] || [ "${BANC_COULEUR:-0}" = 1 ]; } && [ -z "${NO_COLOR:-}" ]; then
     G=$'\e[32m'; R=$'\e[31m'; Y=$'\e[33m'; D=$'\e[2m'; B=$'\e[1m'; Z=$'\e[0m'
 else G=""; R=""; Y=""; D=""; B=""; Z=""; fi
 say()   { printf '  %s\n' "$*"; }
 # [2026-12-04] THE SCREEN: a title rule per step, a mark per verdict (✔ ✘ ·), a closing summary. The
 # files the reports read (verdict.txt...) keep their plain format: only the terminal is dressed.
-LARGEUR="$( { [ -t 1 ] && tput cols; } 2>/dev/null || echo 100)"; [ "${LARGEUR:-0}" -ge 60 ] 2>/dev/null || LARGEUR=100
+LARGEUR="${BANC_LARGEUR:-$( { [ -t 1 ] && tput cols; } 2>/dev/null || echo 100)}"; [ "${LARGEUR:-0}" -ge 60 ] 2>/dev/null || LARGEUR=100
 [ "$LARGEUR" -gt 140 ] && LARGEUR=140
 regle() { local n=$(( LARGEUR - ${#1} - 6 )); [ "$n" -lt 3 ] && n=3; printf '%*s' "$n" '' | sed 's/ /─/g'; }
 head_() { printf '\n%s━━ %s %s%s%s\n' "$B" "$*" "$D" "$(regle "$*")" "$Z"; }
@@ -268,11 +272,22 @@ lib_init() {
     fi
     [ -z "$MODE" ] && MODE=grgsm
     case "$MODE" in
-        grgsm) MOB_VTY=4247; MOB_CFG=/root/.osmocom/bb/mobile.cfg; START_OPT=(--grgsm)
-               L1_REQ=(qemu-system-arm osmocon); L1_INFO=("pont/pont.py" grgsm_exe fake_trx trxcon) ;;
+        grgsm) # [2026-12-29] osmo-all --no-rom (start-native.sh n'existe plus ici) : interface --grgsm
+               # (pont.py), osmocom, qosmocon -D none (couche 1 gr-gsm de QEMU), mobile en gapk.
+               MOB_VTY=4247; MOB_CFG=/root/.osmocom/bb/mobile.cfg; START_OPT=(--no-rom pbx)
+               [ -r /root/.osmocom/bb/mobile_grgsm.cfg ] && MOB_CFG=/root/.osmocom/bb/mobile_grgsm.cfg
+               L1_REQ=(qosmocon qemu-system-arm "pont/pont.py"); L1_INFO=(grgsm_exe fake_trx trxcon)
+               DSPDIR="$OSMO_ALL_LOGS" ;;
         dsp)   # [2026-12-09] montage osmo-all : interface, osmocom, dspcon (c54x_exe --arm sur la ROM),
                # qosmocon (QEMU + romload + socket L2, plus d'osmocon), mobile -c ~/.osmocom/bb/mobile.cfg.
                MOB_VTY=4247; MOB_CFG=/root/.osmocom/bb/mobile.cfg; START_OPT=(pbx)
+               # [2026-12-28] --rom-ti / --rom-free : la ROM que dspcon charge, par l'option du
+               # meme nom d'osmo-all. Sans BANC_ROM, osmo-all garde sa ROM par defaut.
+               case "${BANC_ROM:-}" in
+                   ti)    START_OPT=(--rom-ti pbx) ;;
+                   libre) START_OPT=(--rom-free pbx) ;;
+               esac
+               [ -n "${BANC_ROM:-}" ] && [ "$RESTART" != 1 ] && say "--rom-$BANC_ROM sans --restart : la pile en cours garde sa ROM"
                L1_REQ=(dspcon "c54x_exe[^ ]* --arm" qosmocon qemu-system-arm); L1_INFO=()
                DSPDIR="$OSMO_ALL_LOGS"
                # [2026-10-18] Par defaut le vocodeur est celui de la ROM : mobile en
@@ -312,6 +327,7 @@ lib_init() {
                fi
                DSPDIR="$MOB_RUNDIR" ;;
     esac
+    [ -n "${BANC_ROM:-}" ] && [ "$MODE" != dsp ] && say "ROM $BANC_ROM ignoree : le choix de ROM ne vaut qu'en mode dsp (ici $MODE)"
     IMSI="$(sed -n 's/^ *imsi \([0-9]\{15\}\).*/\1/p' "$MOB_CFG" 2>/dev/null | head -1)"
     return 0
 }
@@ -321,9 +337,21 @@ lib_init() {
 log_de() {   # $1 = dsp|qemu|osmocon|mobile|pont
     local c best="" nom="$1"
     # osmo-all : le DSP et le pont ecrivent dans dspcon.log, QEMU (qosmocon, sans osmocon) dans qosmocon.log
-    if [ "$MODE" = dsp ]; then
+    # [2026-12-29] grgsm passe aussi par osmo-all, sans DSP : un dspcon.log present est celui d'un autre run
+    [ "$MODE" = grgsm ] && [ "$1" = dsp ] && return
+    if [ "$MODE" = dsp ] || [ "$MODE" = grgsm ]; then
         case "$1" in dsp|pont) nom=dspcon ;; qemu|osmocon) nom=qosmocon ;; esac
-        [ "$1" = pont ] && [ -s "$PONT_LOG" ] && [ "$PONT_LOG" -nt "$DSPDIR/dspcon.log" ] && { echo "$PONT_LOG"; return; }
+        # [2026-12-28] le pont est « interface » : il ecrit son journal a lui (interface : $INTERFACE_RUN/pont.log),
+        # pas dans dspcon.log. Lu dans dspcon.log, 8 lignes de la couverture (IMMEDIATE ASSIGNMENT, ASSIGNMENT
+        # COMMAND, CHANNEL RELEASE, STATS...) sortaient NON OBSERVE sur un appel reussi. Le plus recent gagne ;
+        # sans aucun, dspcon.log comme avant.
+        if [ "$1" = pont ]; then
+            for c in "${INTERFACE_RUN:-/tmp/interface}/pont.log" "$DSPDIR/interface.log" "$DSPDIR/pont.log" "$PONT_LOG"; do
+                [ -s "$c" ] || continue
+                [ -z "$best" ] || [ "$c" -nt "$best" ] && best="$c"
+            done
+            [ -n "$best" ] && { echo "$best"; return; }
+        fi
     else
         [ "$1" = pont ] && { echo "$PONT_LOG"; return; }
     fi
@@ -345,7 +373,7 @@ lib_collecte() {
     fi
     if [ "$STOP_AFTER" = 1 ]; then
         say "arret de la pile (--stop-after)"
-        if [ "$MODE" = dsp ]; then osmo-all stop >"$OUT/stop-after.log" 2>&1
+        if [ "$MODE" = dsp ] || [ "$MODE" = grgsm ]; then osmo-all stop >"$OUT/stop-after.log" 2>&1
         else ( cd "$REPO" && CALYPSO_NO_ATTACH=1 ./start-native.sh --stop ) >"$OUT/stop-after.log" 2>&1; fi
     fi
 }

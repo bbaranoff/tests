@@ -14,7 +14,8 @@ mod_run() {
     docker ps --format '{{.Names}}' | grep -qx "$op2" || ko="$ko $op2(absent)"
     if [ -n "$ko" ]; then verdict multi ECHEC "$ko (voir start-multi.log)"; return; fi
     # Le verdict SS7 vient du check du depot, pas d'une seconde lecture ici.
-    ( cd "$REPO" && NO_COLOR=1 ./checks/ss7_check.sh --quick ) > "$OUT/multi-ss7_check.txt" 2>&1
+    local chk="$REPO/checks"; [ -x "$chk/ss7_check.sh" ] || chk="${SS7_REPO:-/opt/GSM/ss7}/checks"   # [2026-12-29] depot ss7
+    ( cd "$REPO" && NO_COLOR=1 "$chk/ss7_check.sh" --quick ) > "$OUT/multi-ss7_check.txt" 2>&1
     [ $? -eq 0 ] || ko="$ko ss7_check($(grep -c 'FAIL\|✗' "$OUT/multi-ss7_check.txt") echecs)"
     # SMS op1 -> op2 : la preuve est la REMISE comptee par le MSC de l'op 2.
     # [2026-10-03] Le compteur « SMS MO » du MSC natif n'est PAS une preuve : il

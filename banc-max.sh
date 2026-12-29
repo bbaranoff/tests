@@ -51,9 +51,27 @@
 #                                       --multi --restart (les deux couches 1,
 #                                       4G et inter-operateur, jusqu'a la voix)
 #     banc-max.sh --all                 ABSOLUMENT TOUT : campagne sur les CINQ
-#                                       couches 1 (grgsm, dsp, bts, bts-classique,
-#                                       ms-magnetite), chacune jusqu'au bout, avec
+#                                       couches 1 (grgsm, dsp en ROM TI puis en ROM
+#                                       libre, bts, bts-classique, ms-magnetite),
+#                                       chacune jusqu'au bout, avec
 #                                       --4g --multi --ms2 --data --legacy
+#     banc-max.sh --2g --deux-fois      chaque mode de la campagne est joue DEUX fois (le
+#                                       second s'appelle <mode>-bis), puis les deux runs sont
+#                                       compares : verdicts de l'echelle et de la couverture.
+#                                       Echec de la campagne s'ils different. Seul, --deux-fois
+#                                       joue deux fois le mode demande (ou dsp).
+#     banc-max.sh --diff <run A> <run B>  le diff de deux runs deja faits (comparer.sh)
+#     banc-max.sh --2g                  LA 2G QUI DEMARRE PAR OSMO-ALL : le DSP joue DEUX
+#                                       fois (ROM TI puis ROM libre), chacun redemarre et
+#                                       pousse jusqu'au bout, avec --ms2 --data --legacy.
+#                                       Ni 4G ni --multi. Les autres couches 1 attendent
+#                                       leur portage sur osmo-all ; MODES_2G="..." pour
+#                                       changer la liste
+#     banc-max.sh --dsp --rom-ti        le DSP sur la mask-ROM TI   (osmo-all --rom-ti pbx)
+#     banc-max.sh --dsp --rom-free      le DSP sur la ROM libre     (osmo-all --rom-free pbx)
+#                                       Sans l'une des deux : la ROM par defaut d'osmo-all.
+#                                       Mode dsp seulement, et avec --restart (la ROM se
+#                                       choisit au lancement de la pile)
 #     banc-max.sh --bts                 Magnetite par l'air : le Calypso de QEMU est le
 #                                       TRX de la BTS#0, le C139 Magnetite (firmware TI)
 #                                       est l'instance 2 (start-native --bts --ms-magnetite)
@@ -137,7 +155,7 @@ _stop() {
 }
 trap _stop INT TERM
 
-ONLY=""; SKIP=""; CAMPAGNE=0; ASK_GRGSM=0; ASK_DSP=0; FULL=0; ALL=0; STOP=0; ARGS=("$@")
+ONLY=""; SKIP=""; CAMPAGNE=0; ASK_GRGSM=0; ASK_DSP=0; FULL=0; ALL=0; DEUXG=0; DEUXFOIS=0; STOP=0; ARGS=("$@")
 # Les modes que joue une campagne, dans l'ordre (--campagne, --full : grgsm puis dsp ; --all : les cinq).
 MODES_CAMPAGNE="${MODES_CAMPAGNE:-grgsm dsp}"
 while [ $# -gt 0 ]; do
@@ -147,6 +165,13 @@ while [ $# -gt 0 ]; do
         --dsp)        MODE=dsp; ASK_DSP=1 ;;
         --full)       FULL=1 ;;
         --all)        ALL=1 ;;
+        --2g)         DEUXG=1 ;;
+        # [2026-12-28] chaque mode de la campagne joue deux fois, et le diff des deux runs (comparer.sh)
+        --deux-fois|--2x) DEUXFOIS=1 ;;
+        --diff)       exec bash "$TESTS/comparer.sh" "${2:?--diff <run A> <run B>}" "${3:?--diff <run A> <run B>}" ;;
+        # [2026-12-28] la ROM du DSP : celle de TI ou la ROM libre (options d'osmo-all). Voir lib_init.
+        --rom-ti)     BANC_ROM=ti ;;
+        --rom-free|--rom-libre) BANC_ROM=libre ;;
         # [2026-10-26] les trois montages Magnetite (firmware TI, pilote au clavier) : voir _lib.sh lib_init
         --bts)        MODE=bts ;;
         --bts-classique|--bts-classic) MODE=bts-classique ;;
@@ -209,8 +234,26 @@ fi
 # trouve (sinon « SAUTE sans --4g/--multi/--ms2... »). Elle retire elle-meme --all et
 # les noms de modes (voir _campagne.sh), sans quoi chaque fils relancerait une campagne.
 if [ "$ALL" = 1 ]; then
-    CAMPAGNE=1; MODES_CAMPAGNE="grgsm dsp bts bts-classique ms-magnetite"
+    # Le DSP est joue deux fois, une par ROM : dsp-rom-ti et dsp-rom-free sont des noms de
+    # campagne (colonne du rapport, lien du run), que _campagne.sh deplie en --dsp --rom-*.
+    CAMPAGNE=1; MODES_CAMPAGNE="grgsm dsp-rom-ti dsp-rom-free bts bts-classique ms-magnetite"
     for o in --4g --multi --ms2 --data --legacy; do
+        liste_contient "$(IFS=,; echo "${ARGS[*]}")" "$o" || ARGS+=("$o")
+    done
+fi
+
+# ── --2g : LA 2G QUI DEMARRE ─────────────────────────────────────────────────
+# [2026-12-28] Une campagne sur le DSP seul, une fois par ROM (TI puis libre), avec les
+# barreaux optionnels 2G (ms2, data, legacy). Pourquoi pas les cinq couches 1 de --all :
+# depuis le 2026-12-09 seul le mode dsp se lance par osmo-all ; grgsm, bts, bts-classique
+# et ms-magnetite appellent encore start-native.sh, et --multi launch/start-multi.sh, qui
+# n'existent plus dans /opt/GSM/operator. Le run du 28/12 a 20:01 le montre : grgsm rend
+# « le MSC n'ecoute toujours pas apres 120 s », et --multi ferait echouer « demarrage »
+# (hub absent) jusque dans les modes dsp. Quand ces lancements seront portes sur osmo-all
+# (il a deja les modes grgsm et magnetite), MODES_2G les rajoute sans toucher ce fichier.
+if [ "$DEUXG" = 1 ] && [ "$ALL" != 1 ]; then
+    CAMPAGNE=1; MODES_CAMPAGNE="${MODES_2G:-dsp-rom-ti dsp-rom-free}"
+    for o in --ms2 --data --legacy; do
         liste_contient "$(IFS=,; echo "${ARGS[*]}")" "$o" || ARGS+=("$o")
     done
 fi
@@ -241,6 +284,19 @@ if [ "$ASK_GRGSM" = 1 ] && [ "$ASK_DSP" = 1 ]; then CAMPAGNE=1; MODE=""; fi
 # campagne grgsm puis dsp se demande desormais explicitement : --campagne.
 if [ "$CAMPAGNE" = 0 ] && [ -z "$MODE" ] && [ -z "$ONLY" ] && [ "$RESTART" = 0 ]; then
     MODE=dsp; RESTART=1; CONTINUE=1
+fi
+# [2026-12-28] --deux-fois : chaque mode de la campagne est suivi de son double « <mode>-bis »,
+# que _campagne.sh joue avec les memes options puis compare au premier (comparer.sh). Sans
+# campagne demandee, c'est le mode en cours (dsp par defaut, avec sa ROM) qui est joue deux fois.
+if [ "$DEUXFOIS" = 1 ]; then
+    if [ "$CAMPAGNE" = 0 ]; then
+        CAMPAGNE=1; MODES_CAMPAGNE="${MODE:-dsp}"
+        if [ "$MODES_CAMPAGNE" = dsp ]; then
+            case "${BANC_ROM:-}" in ti) MODES_CAMPAGNE=dsp-rom-ti ;; libre) MODES_CAMPAGNE=dsp-rom-free ;; esac
+        fi
+    fi
+    _m2=""; for _m in $MODES_CAMPAGNE; do _m2="$_m2 $_m $_m-bis"; done
+    MODES_CAMPAGNE="${_m2# }"
 fi
 if [ "$CAMPAGNE" = 1 ]; then . "$TESTS/modules/_campagne.sh"; campagne_run; exit $?; fi
 
@@ -307,9 +363,10 @@ if [ "$init_rc" != 0 ]; then
     exit "$init_rc"
 fi
 if [ -n "${BANC_CAMPAGNE_DIR:-}" ]; then
-    ln -sT -- "$OUT" "$BANC_CAMPAGNE_DIR/$MODE" || say "lien du rapport de campagne non créé"
+    # BANC_CAMPAGNE_NOM : le nom du run dans la campagne quand il differe du mode (dsp-rom-ti...)
+    ln -sT -- "$OUT" "$BANC_CAMPAGNE_DIR/${BANC_CAMPAGNE_NOM:-$MODE}" || say "lien du rapport de campagne non créé"
 fi
-say "mode ${B}$MODE${Z}  VTY mobile $MOB_VTY  conf $MOB_CFG  journal $OUT"
+say "mode ${B}$MODE${Z}$([ -n "${BANC_ROM:-}" ] && echo "  ROM $BANC_ROM")  VTY mobile $MOB_VTY  conf $MOB_CFG  journal $OUT"
 for m in "$TESTS"/modules/[0-9]*.sh; do
     nom="$(mod_nom "$m")"
     [ "${VERD[$nom]}" = SAUTE ] && continue

@@ -1,5 +1,5 @@
 #!/bin/bash
-# les tests deja ecrits du depot, joues tels quels : checks/global_check.sh --quick, scripts/call-diag.sh, scripts/audio-diag.sh
+# les tests deja ecrits, joues tels quels : checks/global_check.sh --quick (depot ss7), scripts/call-diag.sh, scripts/audio-diag.sh
 MOD_CHAINE=0; MOD_OPTIONNEL=1
 mod_titre() { echo "global_check, call-diag, audio-diag"; }
 # On ne reimplemente rien : chaque verdict vient du script d'origine.
@@ -10,11 +10,14 @@ mod_titre() { echo "global_check, call-diag, audio-diag"; }
 #   (pgrep -fa) peuvent recopier depuis n'importe quelle ligne de commande.
 mod_run() {
     local ko="" n absents=""
-    if [ -x "$REPO/checks/global_check.sh" ]; then
-        ( cd "$REPO" && NO_COLOR=1 timeout --foreground 300 ./checks/global_check.sh --quick --native --op=1 ) > "$OUT/existant-global_check.txt" 2>&1
+    # [2026-12-29] global_check.sh is in the ss7 repository now (/opt/GSM/ss7/checks, SS7_REPO to
+    # point elsewhere); the old place in $REPO is still read first. Run from $REPO as before.
+    local chk="$REPO/checks"; [ -x "$chk/global_check.sh" ] || chk="${SS7_REPO:-/opt/GSM/ss7}/checks"
+    if [ -x "$chk/global_check.sh" ]; then
+        ( cd "$REPO" && NO_COLOR=1 timeout --foreground 300 "$chk/global_check.sh" --quick --native --op=1 ) > "$OUT/existant-global_check.txt" 2>&1
         n=$?; [ "$n" = 0 ] || ko="$ko global_check($n echecs)"
     else
-        absents="$absents checks/global_check.sh"; echo "absent : $REPO/checks/global_check.sh" > "$OUT/existant-global_check.txt"
+        absents="$absents checks/global_check.sh"; echo "absent : $REPO/checks/global_check.sh, $chk/global_check.sh" > "$OUT/existant-global_check.txt"
     fi
     for s in call-diag audio-diag; do
         [ -f "$REPO/scripts/$s.sh" ] || { absents="$absents scripts/$s.sh"; continue; }

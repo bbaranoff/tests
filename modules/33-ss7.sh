@@ -115,8 +115,12 @@ ss7_clear_prohib() {
 
 mod_run() {
     local ko="" n note=""
-    if [ ! -x "$REPO/checks/ss7_check.sh" ]; then
-        verdict ss7 SAUTE "checks/ss7_check.sh absent de $REPO : pas de verification SS7"; return
+    # [2026-12-29] the checks left the operator repository for the ss7 one (/opt/GSM/ss7/checks,
+    # SS7_REPO to point elsewhere). The old place is still read first. They are run from $REPO
+    # as before: _mode.sh also looks for globals.conf in the current directory.
+    local chk="$REPO/checks"; [ -x "$chk/ss7_check.sh" ] || chk="${SS7_REPO:-/opt/GSM/ss7}/checks"
+    if [ ! -x "$chk/ss7_check.sh" ]; then
+        verdict ss7 SAUTE "checks/ss7_check.sh absent de $REPO et de ${SS7_REPO:-/opt/GSM/ss7} : pas de verification SS7"; return
     fi
     ss7_hub_auto
     ss7_clear_prohib
@@ -124,7 +128,7 @@ mod_run() {
     # eteints) : deux « STP VTY inaccessible » qui ne disent rien de ce noeud.
     # OSMO_MULTI_CONF=/dev/null rend l'inventaire a OSMO_OP_IDS (checks/_mode.sh).
     local env_multi=(); [ "$MULTI" = 1 ] || env_multi=(OSMO_MULTI_CONF=/dev/null OSMO_OP_IDS=1)
-    ( cd "$REPO" && env "${env_multi[@]}" NO_COLOR=1 timeout --foreground 300 ./checks/ss7_check.sh --quick --native ) 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$OUT/existant-ss7_check.txt"
+    ( cd "$REPO" && env "${env_multi[@]}" NO_COLOR=1 timeout --foreground 300 "$chk/ss7_check.sh" --quick --native ) 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$OUT/existant-ss7_check.txt"
     n=${PIPESTATUS[0]}
     if [ "$n" != 0 ]; then
         # PROHIB vers un pair WAN absent (--wan / WAN_AUTO) : attendu, on l'annule.
@@ -144,7 +148,7 @@ mod_run() {
         fi
     fi
     if [ -f /etc/osmo-role ]; then
-        ( cd "$REPO" && timeout --foreground 120 ./checks/diag-stp-operator.sh --no-color ) > "$OUT/existant-diag-stp-operator.txt" 2>&1
+        ( cd "$REPO" && timeout --foreground 120 "$chk/diag-stp-operator.sh" --no-color ) > "$OUT/existant-diag-stp-operator.txt" 2>&1
         tail -5 "$OUT/existant-diag-stp-operator.txt" | grep -q "DOWN" && ko="$ko diag-stp-operator(DOWN)"
     fi
     local resume; resume="$(grep -cE '^ *✓' "$OUT/existant-ss7_check.txt") ✓, $(grep -cE '^ *✗' "$OUT/existant-ss7_check.txt") ✗"
