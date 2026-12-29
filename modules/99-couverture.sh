@@ -36,17 +36,17 @@ mod_titre() { echo "qui fait quoi en $MODE, et par quel chemin (ROM ou hote), d'
 # separateur « | » coupait en deux champs — SMS, SDCCH descendant, SACCH en TCH
 # et retour BSP etaient lus de travers jusqu'au 2026-09-29)
 tableau_grgsm() { cat <<'T'
-FB (FCCH) detection;gr-gsm dans QEMU;qemu;synchro gr-gsm : ARFCN=;;
-SB (SCH) decodage, BSIC;gr-gsm dans QEMU;qemu;synchro gr-gsm : ARFCN=.*BSIC=;;
+FB (FCCH) detection;gr-gsm dans QEMU;qemu;synchro gr-gsm : ARFCN=\|gr-gsm sync: ARFCN=;;
+SB (SCH) decodage, BSIC;gr-gsm dans QEMU;qemu;synchro gr-gsm : ARFCN=.*BSIC=\|gr-gsm sync: ARFCN=.*BSIC=;;
 backend L1 annonce;qosmo (GSMTAP 4730, SCH 4731);qemu;backend gr-gsm;;
 BCCH SI1/2/4 decodes;pont -> GSMTAP -> mobile;mobile;New SYSTEM INFORMATION [124];;
 SACCH SI5/6 (canal dedie);pont -> mobile;mobile;New SYSTEM INFORMATION [56];;
 RACH montant;firmware -> pont (side-band calypso_rach);pont;rach=[1-9];LOS during RACH request;compte dans STATS
 IMMEDIATE ASSIGNMENT;pont (AGCH);pont;IMMEDIATE ASSIGNMENT;IMMEDIATE ASSIGNMENT REJECT;
 SDCCH descendant;pont (decodage, GSMTAP);pont;SDCCH8\|CCCH+SDCCH4;SDCCH DL : anneau plein;
-SDCCH montant;pont (bloc L2 du firmware);pont;bloc montant du mobile sur le SDCCH;SDCCH montant : aucun canal dedie;
+SDCCH montant;pont (bloc L2 du firmware);pont;bloc montant du mobile sur le SDCCH\|xCCH ul rom=[0-9]* hote=[1-9];SDCCH montant : aucun canal dedie;[2026-12-29] pont.py ne journalise plus le bloc : compteur STATS xCCH ul hote (SDCCH et SACCH codes par le pont)
 authentification;MSC <-> SIM emulee (QEMU);mobile;AUTHENTICATION REQUEST;;
-chiffrement A5 : Kc publie;firmware -> qosmo (calypso_kc_l1);qemu;chiffrement A5/;;
+chiffrement A5 : Kc publie;firmware -> qosmo (calypso_kc_l1);qemu;chiffrement A5/\|A5/[0-9] ciphering active;;
 chiffrement A5 : dechiffrement DL;pont (le DSP n'existe pas ici);pont;chiffrement descendant confirme par la BTS;Kc lache (CHANNEL RELEASE sans liberation;
 CIPHERING MODE COMPLETE;mobile;mobile;CIPHERING MODE COMPLETE;;
 LOCATION UPDATING ACCEPT;mobile <-> MSC;mobile;LOCATION UPDATING ACCEPT;LOCATION UPDATING REJECT;
@@ -56,7 +56,7 @@ appel : SETUP / PROCEEDING;mobile <-> MSC;mobile;received CALL PROCEEDING;;
 appel : ALERTING / CONNECT;mobile <-> MSC;mobile;received CONNECT;;
 ASSIGNMENT COMMAND (TCH);pont (arme le TCH);pont;ASSIGNMENT COMMAND : TCH;ASSIGNMENT FAILURE sur le SDCCH;
 ASSIGNMENT COMPLETE;mobile -> pont;mobile;ASSIGNMENT COMPLETE (cause;ASSIGNMENT FAILURE;le pont ne suffixe pas sa ligne FACCH (uplink.py:275), preuve lue chez le mobile
-TCH ouvert cote QEMU;qosmo (calypso_tch_dl);qemu;canal TCH : TN=;TCH DL : .* trames sautees;
+TCH ouvert cote QEMU;qosmo (calypso_tch_dl);qemu;canal TCH : TN=\|TCH channel: TN=;TCH DL : .* trames sautees\|TCH DL: [0-9]* frames skipped;
 TCH/F descendant : decodage canal;pont (libosmocoding);pont;TCH dl=[1-9];;compteur STATS
 TCH/F descendant : CRC;pont;pont;;TCH dl=.*crc=[1-9];echecs CRC normaux tant que le RTP ne coule pas
 FACCH descendant;pont;pont;CHANNEL RELEASE (FACCH);;
@@ -120,7 +120,7 @@ T
 # Sources du descendant : rapport du 2026-10-03 (pont/dsp/downlink.py : en dsp le decodage du pont
 # ne sert qu'aux STATS, rien n'est livre a QEMU ; le firmware lit a_cd/a_fd/a_dd de la ROM).
 chemin_grgsm() { cat <<'T'
-FB/SB : detection, BSIC;hote : gr-gsm dans QEMU;qemu;;synchro gr-gsm : ARFCN=;
+FB/SB : detection, BSIC;hote : gr-gsm dans QEMU;qemu;;synchro gr-gsm : ARFCN=\|gr-gsm sync: ARFCN=;
 descendant : decodage canal (BCCH/CCCH/SDCCH/SACCH);hote : pont (libosmocoding) -> GSMTAP;pont;;STATS fn=.*blocs=[1-9];
 descendant : TCH/F parole;hote : pont (libosmocoding);pont;;TCH dl=[1-9];
 descendant : A5;hote : pont;pont;;A5 dl=[1-9];
@@ -188,6 +188,16 @@ mod_run() {
     declare -A JLOG
     for j in dsp qemu osmocon mobile pont; do JLOG[$j]="$(log_de $j)"; done
     JLOG[cfg]="$MOB_CFG"
+    # [2026-12-29] LES MESSAGES DE QEMU. Sous osmo-all, qosmocon.log est la console (romload,
+    # firmware) ; QEMU ecrit les siens ([l1], [trx], [dcch]) sur sa sortie d'erreur, un qemu.log
+    # du dossier de lancement. Lus dans qosmocon.log seul, FB, SB, backend, Kc et TCH du mode
+    # grgsm et l'API RAM du mode dsp sortaient NON OBSERVE sur un banc qui les faisait (runs du
+    # 29/12). Les deux sont lus bout a bout, dans une copie gardee avec le run.
+    local qerr; qerr="$(readlink "/proc/$(pgrep -o -f qemu-system-arm)/fd/2" 2>/dev/null)"
+    if [ -f "$qerr" ] && [ "$qerr" != "${JLOG[qemu]}" ] \
+       && cat ${JLOG[qemu]:+"${JLOG[qemu]}"} "$qerr" > "$OUT/couverture-qemu.log" 2>/dev/null; then
+        JLOG[qemu]="$OUT/couverture-qemu.log"
+    fi
     # [2026-10-15] journal du modem GPRS, seulement si le barreau data a tourne
     [ -s "$OUT/data-modem.log" ] && JLOG[modem]="$OUT/data-modem.log"
     {
