@@ -115,7 +115,7 @@
 #  /root/banc-max-<date>/ (ou sous BANC_OUT_ROOT). Ouvrir rapport.html
 #  dès que le chemin s'affiche : il se rafraîchit pendant l'exécution.
 #  A la fin : rstudio/rapport.qmd et sources-rstudio.zip.
-#  Code de retour : nombre de barreaux en ECHEC.
+#  Code de retour : nombre de barreaux en ECHEC ; 75 si un autre banc-max.sh tourne deja.
 # -----------------------------------------------------------------------------
 set -uo pipefail
 
@@ -231,6 +231,26 @@ if [ "$STOP" = 1 ]; then
     say "${R}ENCORE LA${Z} : $restes (journal $OUT)"; exit 1
 fi
 
+# ── UN SEUL BANC A LA FOIS ───────────────────────────────────────────────────
+# [2026-12-30] Deux banc-max.sh en meme temps s'arretent mutuellement la pile et rendent de faux
+# echecs. Le second refuse de demarrer (code 75) et dit qui tourne. --stop, --list, --help et
+# --diff ne passent pas par ici. Le verrou est celui du noyau (flock) sur le descripteur 200 : il
+# tombe avec le processus, meme tue. Ce qui lance la pile ferme ce descripteur (200>&-), sinon
+# tmux et QEMU, qui survivent au run, garderaient le verrou. Les modes d'une campagne sont ses
+# enfants directs : elle leur donne son PID (BANC_VERROU_PID), ils ne le reprennent pas.
+VERROU="${BANC_VERROU:-/run/banc-max.lock}"
+if [ "${BANC_VERROU_PID:-}" != "$PPID" ]; then
+    exec 200>>"$VERROU" || { echo "banc-max.sh : verrou $VERROU impossible a ouvrir" >&2; exit 1; }
+    if ! flock -n 200; then
+        echo "banc-max.sh : un autre run tourne deja, rien n'est lance." >&2
+        echo "  $(cat "$VERROU" 2>/dev/null)" >&2
+        echo "  Attendre sa fin, ou l'interrompre dans son terminal (Ctrl-C)." >&2
+        exit 75
+    fi
+    printf 'PID %s, depuis %s : banc-max.sh %s\n' "$$" "$(date '+%F %T')" "${ARGS[*]}" > "$VERROU"
+fi
+unset BANC_VERROU_PID
+
 # ── --all : ABSOLUMENT TOUT ──────────────────────────────────────────────────
 # [2026-10-26] --all = une campagne sur les CINQ couches 1 (grgsm, dsp, puis les trois
 # montages Magnetite : bts, bts-classique, ms-magnetite), chacune redemarree et poussee
@@ -314,7 +334,7 @@ MOD_TIMEOUT_DEFAUT="${MOD_TIMEOUT_DEFAUT:-240}"
 mod_run_borne() {   # $1 = nom du barreau
     local nom="$1" f="$OUT/.verdict-$nom" pid t=0 lim="${MOD_TIMEOUT:-$MOD_TIMEOUT_DEFAUT}"
     rm -f "$f"
-    ( mod_run; { declare -p VERD DET MSISDN 2>/dev/null; } > "$f" ) &
+    ( mod_run; { declare -p VERD DET MSISDN 2>/dev/null; } > "$f" ) 200>&- &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
         if [ "$t" -ge "$lim" ]; then
@@ -401,7 +421,7 @@ for m in "$TESTS"/modules/[0-9]*.sh; do
         if [ "$MOD_RELANCE_PILE" = 1 ] && [ "$RESTART" = 1 ] && [ "$RELANCES_FAITES" -lt "$RELANCES" ]; then
             RELANCES_FAITES=$((RELANCES_FAITES+1))
             say "-> relance de la pile ($RELANCES_FAITES/$RELANCES)"
-            ( unset -f mod_run; . "$TESTS/modules/00-demarrage.sh"; mod_run ) | sed 's/^/     /'
+            ( unset -f mod_run; . "$TESTS/modules/00-demarrage.sh"; mod_run ) 200>&- | sed 's/^/     /'
             essai=1; continue
         fi
         [ "$MOD_CHAINE" = 1 ] && [ "$essai" -lt "$ESSAIS" ] || break

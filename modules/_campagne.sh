@@ -47,7 +47,7 @@ campagne_run() {
             dsp-rom-free) margs=(--dsp --rom-free) ;;
             *)            margs=("--${mode%-bis}") ;;
         esac
-        QMD_WORKER=0 BANC_CAMPAGNE_DIR="$dir" BANC_CAMPAGNE_NOM="$mode" BANC_COULEUR="$coul" BANC_LARGEUR="$LARGEUR" bash "$TESTS/banc-max.sh" "${margs[@]}" --restart --continue "${extra[@]}" 2>&1 | tee "$dir/$mode.log"
+        BANC_VERROU_PID=$$ QMD_WORKER=0 BANC_CAMPAGNE_DIR="$dir" BANC_CAMPAGNE_NOM="$mode" BANC_COULEUR="$coul" BANC_LARGEUR="$LARGEUR" bash "$TESTS/banc-max.sh" "${margs[@]}" --restart --continue "${extra[@]}" 2>&1 200>&- | tee "$dir/$mode.log"
         rc=${PIPESTATUS[0]}
         [ "$coul" = 1 ] && sed -i 's/\x1b\[[0-9;]*m//g' "$dir/$mode.log"
         [ "$rc" = 130 ] && { say "campagne interrompue pendant le mode $mode"; rapport_finaliser interrupted; return 130; }
