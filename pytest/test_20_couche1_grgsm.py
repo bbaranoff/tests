@@ -48,8 +48,10 @@ def test_pont_rach_monte():
 
 
 def test_immediate_assignment_vu():
-    banc.require_log("pont")
-    assert banc.count("pont", r"IMMEDIATE ASSIGNMENT") >= 1
+    # [2026-12-30] lu chez le mobile : hors Magnetite, le pont n'ecrit ces mots que dans « Kc lache
+    # (IMMEDIATE ASSIGNMENT) », donc jamais sur un reseau en A5/0.
+    banc.require_log("mobile")
+    assert banc.count("mobile", r"IMMEDIATE ASSIGNMENT:") >= 1, "aucune IMMEDIATE ASSIGNMENT recue par le mobile"
 
 
 def test_canal_dedie_sdcch():
@@ -59,6 +61,7 @@ def test_canal_dedie_sdcch():
 
 def test_chiffrement_a5_publie_et_confirme():
     banc.require_log("qemu")
+    banc.exiger_chiffrement()
     assert banc.count("qemu", r"chiffrement A5/|A5/\d ciphering active") >= 1, "Kc jamais publie par le firmware"
     if banc.log("pont"):
         assert banc.count("pont", r"chiffrement descendant confirme par la BTS") >= 1, "le pont n'a pas vu la BTS chiffrer"

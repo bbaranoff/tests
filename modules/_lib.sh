@@ -345,6 +345,14 @@ lib_init() {
                fi
                DSPDIR="$MOB_RUNDIR" ;;
     esac
+    # [2026-12-30] --a51 : le reseau en A5/1, authentification exigee (option a51 d'osmo-all).
+    if [ "${BANC_A51:-0}" = 1 ]; then
+        case "$MODE" in
+            grgsm|dsp) START_OPT+=(a51)
+                       [ "$RESTART" != 1 ] && say "--a51 sans --restart : la pile en cours garde son chiffrement" ;;
+            *)         say "--a51 ignore : option d'osmo-all, modes grgsm et dsp (ici $MODE)" ;;
+        esac
+    fi
     [ -n "${BANC_ROM:-}" ] && [ "$MODE" != dsp ] && say "ROM $BANC_ROM ignoree : le choix de ROM ne vaut qu'en mode dsp (ici $MODE)"
     IMSI="$(sed -n 's/^ *imsi \([0-9]\{15\}\).*/\1/p' "$MOB_CFG" 2>/dev/null | head -1)"
     return 0

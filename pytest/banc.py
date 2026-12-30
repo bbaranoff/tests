@@ -167,6 +167,19 @@ def vty(port: int, cmd: str, wait: float = 1.0) -> str:
     return ANSI.sub("", buf.decode(errors="replace")).replace("\r", "")
 
 
+def reseau_a5_0() -> bool:
+    """[2026-12-30] True when the running MSC says A5/0 and nothing else. False when it allows a
+    cipher, and also when its VTY does not answer: a check is never skipped on a doubt."""
+    m = re.search(r"^\s*encryption a5((?: \d)+)\s*$", vty(MSC_VTY, "show running-config"), re.M)
+    return bool(m) and set(m.group(1).split()) == {"0"}
+
+
+def exiger_chiffrement() -> None:
+    """Skip the test when the network does not cipher (osmo-all without a51)."""
+    if reseau_a5_0():
+        pytest.skip("reseau en A5/0 (« encryption a5 0 » au MSC) : rien a chiffrer ; osmo-all ... a51 pour l'exercer")
+
+
 def show_ms() -> str:
     return vty(MOB_VTY, "show ms 1")
 

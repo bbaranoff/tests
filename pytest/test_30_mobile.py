@@ -64,6 +64,7 @@ def test_mm_normal_service():
 
 def test_authentification_et_chiffrement():
     banc.require_log("mobile")
+    banc.exiger_chiffrement()
     assert banc.count("mobile", r"AUTHENTICATION REQUEST") >= 1, "pas d'authentification"
     assert banc.count("mobile", r"CIPHERING MODE COMPLETE") >= 1, "chiffrement jamais complete"
 

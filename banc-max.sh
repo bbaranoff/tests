@@ -72,6 +72,10 @@
 #                                       Sans l'une des deux : la ROM par defaut d'osmo-all.
 #                                       Mode dsp seulement, et avec --restart (la ROM se
 #                                       choisit au lancement de la pile)
+#     banc-max.sh --grgsm --a51 --restart  le reseau chiffre : A5/1, authentification exigee
+#                                       (osmo-all ... a51). Sans elle : A5/0, les tests de
+#                                       chiffrement sont sautes. Modes grgsm et dsp, avec
+#                                       --restart (se choisit au lancement de la pile)
 #     banc-max.sh --bts                 Magnetite par l'air : le Calypso de QEMU est le
 #                                       TRX de la BTS#0, le C139 Magnetite (firmware TI)
 #                                       est l'instance 2 (start-native --bts --ms-magnetite)
@@ -172,6 +176,8 @@ while [ $# -gt 0 ]; do
         # [2026-12-28] la ROM du DSP : celle de TI ou la ROM libre (options d'osmo-all). Voir lib_init.
         --rom-ti)     BANC_ROM=ti ;;
         --rom-free|--rom-libre) BANC_ROM=libre ;;
+        # [2026-12-30] reseau en A5/1 (option a51 d'osmo-all). Voir lib_init.
+        --a51)        BANC_A51=1 ;;
         # [2026-10-26] les trois montages Magnetite (firmware TI, pilote au clavier) : voir _lib.sh lib_init
         --bts)        MODE=bts ;;
         --bts-classique|--bts-classic) MODE=bts-classique ;;

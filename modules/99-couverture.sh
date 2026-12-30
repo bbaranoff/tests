@@ -42,13 +42,13 @@ backend L1 annonce;qosmo (GSMTAP 4730, SCH 4731);qemu;backend gr-gsm;;
 BCCH SI1/2/4 decodes;pont -> GSMTAP -> mobile;mobile;New SYSTEM INFORMATION [124];;
 SACCH SI5/6 (canal dedie);pont -> mobile;mobile;New SYSTEM INFORMATION [56];;
 RACH montant;firmware -> pont (side-band calypso_rach);pont;rach=[1-9];LOS during RACH request;compte dans STATS
-IMMEDIATE ASSIGNMENT;pont (AGCH);pont;IMMEDIATE ASSIGNMENT;IMMEDIATE ASSIGNMENT REJECT;
+IMMEDIATE ASSIGNMENT;pont (AGCH) -> mobile;mobile;IMMEDIATE ASSIGNMENT:;IMMEDIATE ASSIGNMENT REJECT;[2026-12-30] lue chez le mobile : le pont ne l'ecrit qu'en lachant un Kc
 SDCCH descendant;pont (decodage, GSMTAP);pont;SDCCH8\|CCCH+SDCCH4;SDCCH DL : anneau plein;
 SDCCH montant;pont (bloc L2 du firmware);pont;bloc montant du mobile sur le SDCCH\|xCCH ul rom=[0-9]* hote=[1-9];SDCCH montant : aucun canal dedie;[2026-12-29] pont.py ne journalise plus le bloc : compteur STATS xCCH ul hote (SDCCH et SACCH codes par le pont)
-authentification;MSC <-> SIM emulee (QEMU);mobile;AUTHENTICATION REQUEST;;
-chiffrement A5 : Kc publie;firmware -> qosmo (calypso_kc_l1);qemu;chiffrement A5/\|A5/[0-9] ciphering active;;
-chiffrement A5 : dechiffrement DL;pont (le DSP n'existe pas ici);pont;chiffrement descendant confirme par la BTS;Kc lache (CHANNEL RELEASE sans liberation;
-CIPHERING MODE COMPLETE;mobile;mobile;CIPHERING MODE COMPLETE;;
+authentification;MSC <-> SIM emulee (QEMU);mobile;AUTHENTICATION REQUEST;;attendu absent en A5/0 @absent_si=msc:^ *encryption a5 0 *$@
+chiffrement A5 : Kc publie;firmware -> qosmo (calypso_kc_l1);qemu;chiffrement A5/\|A5/[0-9] ciphering active;;attendu absent en A5/0 @absent_si=msc:^ *encryption a5 0 *$@
+chiffrement A5 : dechiffrement DL;pont (le DSP n'existe pas ici);pont;chiffrement descendant confirme par la BTS;Kc lache (CHANNEL RELEASE sans liberation;attendu absent en A5/0 @absent_si=msc:^ *encryption a5 0 *$@
+CIPHERING MODE COMPLETE;mobile;mobile;CIPHERING MODE COMPLETE;;attendu absent en A5/0 @absent_si=msc:^ *encryption a5 0 *$@
 LOCATION UPDATING ACCEPT;mobile <-> MSC;mobile;LOCATION UPDATING ACCEPT;LOCATION UPDATING REJECT;
 TMSI attribue;mobile;mobile;got TMSI;;
 SMS (SM-CP/RP);mobile <-> MSC;mobile;MMSMS_EST_REQ\|MMSMS_DATA_REQ;MNSMS-ERROR-IND\|SMS to .* failed;DMM : connexion MM pour le SMS
@@ -123,11 +123,11 @@ chemin_grgsm() { cat <<'T'
 FB/SB : detection, BSIC;hote : gr-gsm dans QEMU;qemu;;synchro gr-gsm : ARFCN=\|gr-gsm sync: ARFCN=;
 descendant : decodage canal (BCCH/CCCH/SDCCH/SACCH);hote : pont (libosmocoding) -> GSMTAP;pont;;STATS fn=.*blocs=[1-9];
 descendant : TCH/F parole;hote : pont (libosmocoding);pont;;TCH dl=[1-9];
-descendant : A5;hote : pont;pont;;A5 dl=[1-9];
+descendant : A5;hote : pont;pont;;A5 dl=[1-9];attendu absent en A5/0 @absent_si=msc:^ *encryption a5 0 *$@
 montant : RACH;hote : pont (gsm.rach_burst);pont;;rach=[1-9];
 montant : SDCCH/SACCH codage canal;hote : pont (gsm.xcch_encode);pont;;xCCH ul rom=0 hote=[1-9]\|SDCCH4\|SDCCH8;
 montant : FACCH / SACCH en TCH / parole;hote : pont (TchScheduler);pont;;FACCH ul=[1-9]\|TCH dl=.* bursts=[1-9];
-montant : A5;hote : pont;pont;;A5 dl=[0-9]* ul=[1-9];
+montant : A5;hote : pont;pont;;A5 dl=[0-9]* ul=[1-9];attendu absent en A5/0 @absent_si=msc:^ *encryption a5 0 *$@
 T
 }
 chemin_dsp() { cat <<'T'
@@ -188,6 +188,11 @@ mod_run() {
     declare -A JLOG
     for j in dsp qemu osmocon mobile pont; do JLOG[$j]="$(log_de $j)"; done
     JLOG[cfg]="$MOB_CFG"
+    # [2026-12-30] la conf vivante du MSC, pour les seuls marqueurs @absent_si=msc:...@ : en A5/0
+    # (osmo-all sans a51) ni authentification ni chiffrement ne sont a attendre. VTY muette :
+    # fichier vide, les lignes restent NON OBSERVE.
+    vty 4254 "show running-config" > "$OUT/msc-running-config.txt"
+    JLOG[msc]="$OUT/msc-running-config.txt"
     # [2026-12-29] LES MESSAGES DE QEMU. Sous osmo-all, qosmocon.log est la console (romload,
     # firmware) ; QEMU ecrit les siens ([l1], [trx], [dcch]) sur sa sortie d'erreur, un qemu.log
     # du dossier de lancement. Lus dans qosmocon.log seul, FB, SB, backend, Kc et TCH du mode
